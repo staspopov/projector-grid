@@ -1,0 +1,1451 @@
+import 'dart:math';
+import 'dart:async';
+import 'dart:collection';
+
+import 'package:flutter/material.dart';
+import 'package:riverpod_annotation/riverpod_annotation.dart';
+
+import '../../domain/projector_node.dart';
+import '../../domain/projector_group.dart';
+import '../../domain/log_event.dart';
+import '../../../../core/services/projector_probe_result.dart';
+import '../../../../core/services/panasonic_inputs.dart';
+import '../../domain/projector_command.dart';
+import '../../domain/christie_network.dart';
+import '../../domain/christie_warp_map.dart';
+import '../../infrastructure/drivers/projector_driver.dart';
+import '../../infrastructure/drivers/projector_driver_registry.dart';
+import '../../infrastructure/drivers/christie_driver.dart';
+import '../../infrastructure/drivers/panasonic_driver.dart';
+import 'event_log_provider.dart';
+import 'selection_provider.dart';
+import 'poll_status_provider.dart';
+import 'app_settings_provider.dart';
+
+part 'workspace_provider.g.dart';
+
+@riverpod
+class WorkspaceNotifier extends _$WorkspaceNotifier {
+  WorkspaceNotifier({ProjectorDriverRegistry? driverRegistry})
+    : _driverRegistry = driverRegistry ?? ProjectorDriverRegistry();
+
+  final ProjectorDriverRegistry _driverRegistry;
+  Timer? _pollingTimer;
+  Timer? _healthTimer;
+  final _fullPolls = <String, ({ProjectorNode node, Future<void> done})>{};
+  final _activeFullPolls = <String>{};
+  final _fullQueue = Queue<({ProjectorNode node, Completer<void> done})>();
+  final _healthDue = <String, Duration>{};
+  final _recoveryPolls = <String>{};
+  final _healthClock = Stopwatch();
+  int _runningFullPolls = 0;
+  static const _fullConcurrency = 16;
+  static const _healthConcurrency = 12;
+  static const _recoveryConcurrency = 4;
+  static const _healthInterval = Duration(seconds: 3);
+  static const _recoveryInterval = Duration(seconds: 12);
+  final _healthPolls = <String, Future<void>>{};
+  int _pollingIntervalSeconds = 60;
+  int _pollingGeneration = 0;
+  bool _isPollingDisposed = false;
+  bool _refreshPending = false;
+  final _missedHealthReads = <String, int>{};
+  StreamSubscription<ChristieSignalUpdate>? _signalSubscription;
+  final Map<String, ({String input, String signal})> _lastSignals = {};
+
+  static const int _maxHistorySize = 50;
+  final List<_WorkspaceSnapshot> _undoStack = [];
+  final List<_WorkspaceSnapshot> _redoStack = [];
+  bool _isDragging = false;
+  final List<Timer> _optimisticTimers = [];
+
+  List<ProjectorGroup> _groups = [];
+  List<ProjectorGroup> get groups => List.unmodifiable(_groups);
+
+  @override
+  List<ProjectorNode> build() {
+    _signalSubscription = _driverRegistry.christieSignalUpdates.listen(
+      _applyChristieSignal,
+    );
+    // Start polling when provider initializes
+    _startPolling(
+      seconds: ref.read(appSettingsProvider).pollingIntervalSeconds,
+    );
+    _healthClock.start();
+    _healthTimer = Timer.periodic(
+      const Duration(milliseconds: 500),
+      (_) => _startDueHealthPolls(),
+    );
+
+    // Make sure to clean up the timer when the provider is destroyed
+    ref.onDispose(() {
+      _isPollingDisposed = true;
+      _signalSubscription?.cancel();
+      _driverRegistry.dispose();
+      _pollingTimer?.cancel();
+      _healthTimer?.cancel();
+      for (final item in _fullQueue) {
+        item.done.complete();
+      }
+      _fullQueue.clear();
+      for (final t in _optimisticTimers) {
+        t.cancel();
+      }
+    });
+
+    return [];
+  }
+
+  // ── Undo / Redo ──────────────────────────────────────────────────────────
+
+  bool get canUndo => _undoStack.isNotEmpty;
+  bool get canRedo => _redoStack.isNotEmpty;
+
+  /// Strips transient fields so snapshots only capture user-editable state.
+  List<ProjectorNode> _stripTransient(List<ProjectorNode> nodes) {
+    return nodes
+        .map(
+          (n) => n.copyWith(
+            connectionStatus: ConnectionStatus.offline,
+            powerStatus: PowerStatus.standby,
+            shutterStatus: ShutterStatus.closed,
+            serialNumber: '-',
+            runtime: '-',
+            intakeTemp: '-',
+            exhaustTemp: '-',
+            acVoltage: '-',
+            errors: '-',
+            input: '-',
+            signal: '-',
+            lensThrowRatio: null,
+            activeLamps: -1,
+          ),
+        )
+        .toList();
+  }
+
+  _WorkspaceSnapshot _createSnapshot() {
+    return _WorkspaceSnapshot(
+      nodes: _stripTransient(state),
+      groups: List.of(_groups),
+    );
+  }
+
+  void _saveSnapshot() {
+    _undoStack.add(_createSnapshot());
+    if (_undoStack.length > _maxHistorySize) {
+      _undoStack.removeAt(0);
+    }
+    _redoStack.clear();
+  }
+
+  /// Restores a snapshot while preserving live telemetry from current state.
+  List<ProjectorNode> _mergeWithTelemetry(List<ProjectorNode> snapshot) {
+    final currentMap = {for (var n in state) n.id: n};
+    return snapshot.map((saved) {
+      final live = currentMap[saved.id];
+      if (live != null) {
+        return saved.copyWith(
+          name: live.name,
+          connectionStatus: live.connectionStatus,
+          powerStatus: live.powerStatus,
+          shutterStatus: live.shutterStatus,
+          serialNumber: live.serialNumber,
+          runtime: live.runtime,
+          intakeTemp: live.intakeTemp,
+          exhaustTemp: live.exhaustTemp,
+          acVoltage: live.acVoltage,
+          errors: live.errors,
+          input: live.input,
+          signal: live.signal,
+          lensThrowRatio:
+              saved.ipAddress == live.ipAddress && saved.brand == live.brand
+              ? live.lensThrowRatio
+              : null,
+          activeLamps: live.activeLamps,
+        );
+      }
+      return saved;
+    }).toList();
+  }
+
+  void _restoreSnapshot(_WorkspaceSnapshot snapshot) {
+    state = _mergeWithTelemetry(snapshot.nodes);
+    _prunePollingState();
+    _groups = List.of(snapshot.groups);
+    ref.read(selectionProvider.notifier).clear();
+    _notifyStateChanged();
+  }
+
+  void undo() {
+    if (!canUndo) return;
+    _redoStack.add(_createSnapshot());
+    _restoreSnapshot(_undoStack.removeLast());
+  }
+
+  void redo() {
+    if (!canRedo) return;
+    _undoStack.add(_createSnapshot());
+    _restoreSnapshot(_redoStack.removeLast());
+  }
+
+  /// Call before starting a node drag to capture pre-move state.
+  void saveBeforeMove() {
+    if (!_isDragging) {
+      _isDragging = true;
+      _saveSnapshot();
+    }
+  }
+
+  /// Call when drag ends to allow the next drag to save a new snapshot.
+  void endMove() {
+    _isDragging = false;
+  }
+
+  // ── Groups ─────────────────────────────────────────────────────────────
+
+  void setGroups(List<ProjectorGroup> groups) {
+    _groups = List.of(groups);
+  }
+
+  void addGroup(ProjectorGroup group) {
+    _saveSnapshot();
+    _groups = [..._groups, group];
+    // Trigger state rebuild so listeners (UI) update.
+    state = [...state];
+  }
+
+  void updateGroup(ProjectorGroup updated) {
+    _saveSnapshot();
+    _groups = _groups.map((g) => g.id == updated.id ? updated : g).toList();
+    state = [...state];
+  }
+
+  void deleteGroup(String groupId) {
+    _saveSnapshot();
+    _groups = _groups.where((g) => g.id != groupId).toList();
+    // Unassign nodes that belonged to the deleted group.
+    state = state
+        .map((n) => n.groupId == groupId ? n.copyWith(groupId: null) : n)
+        .toList();
+  }
+
+  void assignNodesToGroup(List<String> nodeIds, String? groupId) {
+    _saveSnapshot();
+    final idSet = nodeIds.toSet();
+    state = state
+        .map((n) => idSet.contains(n.id) ? n.copyWith(groupId: groupId) : n)
+        .toList();
+  }
+
+  /// Invoked whenever projector connection/status state changes (used by OSC to push status).
+  void Function()? onStateChanged;
+
+  void _notifyStateChanged() => onStateChanged?.call();
+
+  void _logEvent(LogEvent event) {
+    ref.read(eventLogProvider.notifier).log(event);
+  }
+
+  ProjectorNode? _currentEndpoint(ProjectorNode source) => _isPollingDisposed
+      ? null
+      : state
+            .where(
+              (n) =>
+                  n.id == source.id &&
+                  n.brand == source.brand &&
+                  n.ipAddress == source.ipAddress &&
+                  n.port == source.port &&
+                  n.login == source.login &&
+                  n.password == source.password,
+            )
+            .firstOrNull;
+
+  void _trackSignal(
+    ProjectorNode node,
+    PowerStatus power,
+    String input,
+    String signal,
+  ) {
+    final previous = _lastSignals[node.id];
+    bool lost(String signal) =>
+        signal == 'NO SIGNAL' || signal.startsWith('PARTIAL SIGNAL');
+    final known = input != '-' && signal != 'SIGNAL UNKNOWN' && signal != '-';
+    if (known && power == PowerStatus.on) {
+      if (previous != null &&
+          previous.input == input &&
+          lost(previous.signal) != lost(signal)) {
+        _logEvent(
+          LogEvent(
+            severity: lost(signal) ? LogSeverity.warning : LogSeverity.success,
+            type: LogEventType.connectivity,
+            message: lost(signal)
+                ? 'Signal lost: $input — $signal'
+                : 'Signal restored: $input — $signal',
+            projectorIp: node.ipAddress,
+            projectorName: node.name,
+          ),
+        );
+      }
+      _lastSignals[node.id] = (input: input, signal: signal);
+    } else {
+      // Unknown/network outages and power transitions are not cable failures.
+      _lastSignals.remove(node.id);
+    }
+  }
+
+  void _applyChristieSignal(ChristieSignalUpdate update) {
+    final node = _currentEndpoint(update.node);
+    if (node == null) return;
+    final live = update.telemetry;
+    _trackSignal(node, live.powerStatus, live.input, live.signal);
+    final power = live.powerStatus == PowerStatus.unknown
+        ? node.powerStatus
+        : live.powerStatus;
+    final errors = live.errors == '-' ? node.errors : live.errors;
+    String knownValue(String reading, String previous) =>
+        reading == '-' ? previous : reading;
+    final updated = node.copyWith(
+      name: live.modelName ?? node.name,
+      connectionStatus: live.connectionStatus,
+      input: knownValue(live.input, node.input),
+      signal: live.signal,
+      lensThrowRatio: live.lensThrowRatio,
+      powerStatus: power,
+      shutterStatus: live.shutterKnown
+          ? live.shutterStatus
+          : node.shutterStatus,
+      errors: errors,
+      serialNumber: knownValue(live.serialNumber, node.serialNumber),
+      runtime: knownValue(live.runtime, node.runtime),
+      intakeTemp: knownValue(live.intakeTemp, node.intakeTemp),
+      exhaustTemp: knownValue(live.exhaustTemp, node.exhaustTemp),
+      acVoltage: knownValue(live.acVoltage, node.acVoltage),
+      activeLamps: live.activeLamps < 0 ? node.activeLamps : live.activeLamps,
+    );
+    if (node == updated) return;
+    state = [
+      for (final n in state)
+        if (n.id == node.id) updated else n,
+    ];
+    _logHardwareErrorChange(node, errors);
+    _notifyStateChanged();
+  }
+
+  void _startDueHealthPolls() {
+    final now = _healthClock.elapsed;
+    final nodes = state.where((node) => node.brand == ProjectorBrand.panasonic);
+    for (final node in nodes) {
+      final due = _healthDue[node.id];
+      if ((due != null && due > now) || _activeFullPolls.contains(node.id)) {
+        continue;
+      }
+      if (node.connectionStatus == ConnectionStatus.offline) {
+        if (_recoveryPolls.length >= _recoveryConcurrency ||
+            _fullPolls.containsKey(node.id)) {
+          continue;
+        }
+        _healthDue[node.id] = now + _recoveryInterval;
+        _recoveryPolls.add(node.id);
+        unawaited(
+          _pollSingleProjector(node).whenComplete(() {
+            _recoveryPolls.remove(node.id);
+          }),
+        );
+      } else if (_healthPolls.length < _healthConcurrency &&
+          !_healthPolls.containsKey(node.id) &&
+          (node.connectionStatus == ConnectionStatus.connected ||
+              node.connectionStatus == ConnectionStatus.unprotected)) {
+        unawaited(_pollPanasonicHealth(node));
+      }
+    }
+  }
+
+  Future<void> _pollPanasonicHealth(ProjectorNode source) async {
+    final node = _currentEndpoint(source);
+    if (node == null ||
+        _activeFullPolls.contains(node.id) ||
+        _healthPolls.containsKey(node.id) ||
+        (node.connectionStatus != ConnectionStatus.connected &&
+            node.connectionStatus != ConnectionStatus.unprotected)) {
+      return;
+    }
+    final poll = _readPanasonicHealth(node);
+    _healthPolls[node.id] = poll;
+    try {
+      await poll;
+    } on Exception {
+      final current = _currentEndpoint(node);
+      if (current != null) _recordMissedHealthRead(current);
+    } finally {
+      _healthPolls.remove(node.id);
+      if (_currentEndpoint(node) != null) {
+        _healthDue[node.id] = _healthClock.elapsed + _healthInterval;
+      }
+    }
+  }
+
+  Future<void> _readPanasonicHealth(ProjectorNode node) async {
+    final driver = _driverRegistry.forNode(node) as PanasonicDriver;
+    final health = await driver.pollHealth(node);
+    final current = _currentEndpoint(node);
+    if (current == null) return;
+    final power = health.power;
+    if (power == null) {
+      _recordMissedHealthRead(current);
+      return;
+    }
+    _missedHealthReads.remove(current.id);
+    final errors = health.errors;
+    _trackSignal(current, power, health.input, health.signal);
+    final updated = current.copyWith(
+      powerStatus: power,
+      errors: errors,
+      input: health.input == '-' ? current.input : health.input,
+      signal: health.signal,
+    );
+    if (current == updated) return;
+    state = [
+      for (final n in state)
+        if (n.id == current.id) updated else n,
+    ];
+    _logHardwareErrorChange(current, errors);
+    _notifyStateChanged();
+  }
+
+  void _recordMissedHealthRead(ProjectorNode node) {
+    _lastSignals.remove(node.id);
+    final misses = (_missedHealthReads[node.id] ?? 0) + 1;
+    if (misses >= 2) {
+      _missedHealthReads.remove(node.id);
+      _markOffline(node);
+    } else {
+      _missedHealthReads[node.id] = misses;
+    }
+  }
+
+  void _logHardwareErrorChange(ProjectorNode node, String errors) {
+    if (errors == node.errors ||
+        errors.startsWith('N/A') ||
+        errors.startsWith('UNAVAILABLE') ||
+        errors == 'NO ERRORS' ||
+        errors == '-') {
+      return;
+    }
+    _logEvent(
+      LogEvent(
+        severity: errors.startsWith('WARNING:') && !errors.contains('ERROR:')
+            ? LogSeverity.warning
+            : LogSeverity.error,
+        type: LogEventType.hardware,
+        message: 'Hardware error: $errors',
+        projectorIp: node.ipAddress,
+        projectorName: node.name,
+      ),
+    );
+  }
+
+  void _startPolling({int seconds = 60}) {
+    _pollingIntervalSeconds = seconds;
+    _pollingGeneration++; // invalidates any in-flight poll's reschedule
+    _pollingTimer?.cancel();
+    _pollingTimer = null;
+    _scheduleNextPoll(_pollingGeneration);
+  }
+
+  void _scheduleNextPoll(int generation) {
+    _pollingTimer = Timer(Duration(seconds: _pollingIntervalSeconds), () async {
+      await _pollAllProjectors();
+      // Only reschedule if this generation is still the active one.
+      // If _startPolling was called while we were awaiting, the generation
+      // will have been bumped and we bail out — the new chain is already running.
+      if (!_isPollingDisposed && _pollingGeneration == generation) {
+        _notifyStateChanged();
+        _scheduleNextPoll(generation);
+      }
+    });
+  }
+
+  Future<void> refreshAll() {
+    if (ref.read(pollStatusProvider).isPolling) _refreshPending = true;
+    return _pollAllProjectors();
+  }
+
+  void setNodes(List<ProjectorNode> nodes) {
+    state = List<ProjectorNode>.from(nodes);
+    _driverRegistry.retainNodes(state);
+    _missedHealthReads.clear();
+    _healthDue.clear();
+    _lastSignals.clear();
+    ref.read(selectionProvider.notifier).clear();
+  }
+
+  void setPollingInterval(int seconds) {
+    _startPolling(seconds: seconds);
+  }
+
+  Future<void> _pollAllProjectors() async {
+    if (ref.read(pollStatusProvider).isPolling) return;
+
+    ref.read(pollStatusProvider.notifier).started();
+    try {
+      await Future.wait(state.map(_pollSingleProjector));
+    } finally {
+      if (!_isPollingDisposed) {
+        ref.read(pollStatusProvider.notifier).completed();
+        if (_refreshPending) {
+          _refreshPending = false;
+          unawaited(_pollAllProjectors());
+        }
+      }
+    }
+  }
+
+  Future<void> _pollSingleProjector(ProjectorNode node) {
+    if (_isPollingDisposed) return Future.value();
+    final pending = _fullPolls[node.id];
+    if (pending != null) {
+      if (_currentEndpoint(pending.node) != null) return pending.done;
+      return pending.done.then((_) {
+        final current = _currentEndpoint(node);
+        if (current != null) return _pollSingleProjector(current);
+      });
+    }
+    final done = Completer<void>();
+    _fullPolls[node.id] = (node: node, done: done.future);
+    _fullQueue.add((node: node, done: done));
+    _startQueuedFullPolls();
+    return done.future;
+  }
+
+  void _startQueuedFullPolls() {
+    while (!_isPollingDisposed &&
+        _runningFullPolls < _fullConcurrency &&
+        _fullQueue.isNotEmpty) {
+      _runningFullPolls++;
+      final item = _fullQueue.removeFirst();
+      unawaited(_runFullPoll(item.node, item.done));
+    }
+  }
+
+  Future<void> _runFullPoll(ProjectorNode node, Completer<void> done) async {
+    _activeFullPolls.add(node.id);
+    try {
+      await _healthPolls[node.id]?.onError<Exception>((_, _) {});
+      final current = _currentEndpoint(node);
+      if (current != null) await _readFullTelemetry(current);
+    } on Exception {
+      final current = _currentEndpoint(node);
+      if (current != null) _markOffline(current);
+    } finally {
+      _runningFullPolls--;
+      _activeFullPolls.remove(node.id);
+      _fullPolls.remove(node.id);
+      done.complete();
+      _startQueuedFullPolls();
+    }
+  }
+
+  Future<void> _readFullTelemetry(ProjectorNode node) async {
+    final oldStatus = node.connectionStatus;
+
+    final driver = _driverRegistry.forNode(node);
+    final probe = await driver.probe(node);
+    final afterProbe = _currentEndpoint(node);
+    if (afterProbe == null) return;
+
+    if (probe == ProbeResult.unauthorized) {
+      _lastSignals.remove(afterProbe.id);
+      if (afterProbe.connectionStatus == ConnectionStatus.unauthorized) return;
+      _logEvent(
+        LogEvent(
+          severity: LogSeverity.error,
+          type: LogEventType.connectivity,
+          message: 'Authentication failed',
+          projectorIp: node.ipAddress,
+          projectorName: node.name,
+        ),
+      );
+      state = state
+          .map(
+            (n) => n.id == node.id
+                ? n.copyWith(connectionStatus: ConnectionStatus.unauthorized)
+                : n,
+          )
+          .toList();
+      _notifyStateChanged();
+      return;
+    }
+
+    if (probe == ProbeResult.offline) {
+      _markOffline(afterProbe);
+      return;
+    }
+
+    final targetStatus = probe == ProbeResult.unprotected
+        ? ConnectionStatus.unprotected
+        : ConnectionStatus.connected;
+
+    final telemetry = await (driver is ChristieDriver
+        ? driver.refreshTelemetry(node)
+        : driver.poll(node));
+    final current = _currentEndpoint(node);
+    if (current == null) return;
+    if (driver is ChristieDriver && telemetry != null) {
+      _applyChristieSignal(ChristieSignalUpdate(current, telemetry));
+      return;
+    }
+
+    if (telemetry != null) {
+      _trackSignal(
+        current,
+        telemetry.powerStatus,
+        telemetry.input,
+        telemetry.signal,
+      );
+      if (oldStatus == ConnectionStatus.offline ||
+          oldStatus == ConnectionStatus.unauthorized) {
+        _logEvent(
+          LogEvent(
+            severity: LogSeverity.success,
+            type: LogEventType.connectivity,
+            message: 'Came online',
+            projectorIp: node.ipAddress,
+            projectorName: node.name,
+          ),
+        );
+      }
+
+      final updated = current.copyWith(
+        name: telemetry.modelName ?? current.name,
+        serialNumber: telemetry.serialNumber,
+        powerStatus: telemetry.powerStatus,
+        shutterStatus: telemetry.shutterStatus,
+        input: telemetry.input,
+        signal: telemetry.signal,
+        activeLamps: telemetry.activeLamps,
+        runtime: telemetry.runtime,
+        intakeTemp: telemetry.intakeTemp,
+        exhaustTemp: telemetry.exhaustTemp,
+        acVoltage: telemetry.acVoltage,
+        errors: telemetry.errors,
+        connectionStatus: targetStatus,
+      );
+      if (current == updated) return;
+      state = [
+        for (final n in state)
+          if (n.id == node.id) updated else n,
+      ];
+      _notifyStateChanged();
+
+      _logHardwareErrorChange(current, telemetry.errors);
+    } else {
+      _markOffline(current);
+    }
+  }
+
+  void _markOffline(ProjectorNode node) {
+    _lastSignals.remove(node.id);
+    if (node.connectionStatus == ConnectionStatus.offline) return;
+    _logEvent(
+      LogEvent(
+        severity: LogSeverity.warning,
+        type: LogEventType.connectivity,
+        message: 'Went offline',
+        projectorIp: node.ipAddress,
+        projectorName: node.name,
+      ),
+    );
+    state = [
+      for (final n in state)
+        if (n.id == node.id)
+          n.copyWith(
+            connectionStatus: ConnectionStatus.offline,
+            signal: 'SIGNAL UNKNOWN',
+          )
+        else
+          n,
+    ];
+    _notifyStateChanged();
+  }
+
+  static const double _gridOriginX = 40;
+  static const double _gridOriginY = 40;
+  static const double _gridHGap = 20;
+  static const double _gridVGap = 22;
+  static const int _gridMaxCols = 10;
+
+  (double, double) _gridPosition(int index) {
+    final col = index % _gridMaxCols;
+    final row = index ~/ _gridMaxCols;
+    return (
+      _gridOriginX + col * (projectorCardWidth + _gridHGap),
+      _gridOriginY + row * (projectorCardHeight + _gridVGap),
+    );
+  }
+
+  void addProjectors(List<Map<String, dynamic>> configs) {
+    final rand = Random();
+
+    int idx = 0;
+    final newNodes = configs.map((config) {
+      ConnectionStatus connStatus = ConnectionStatus.offline;
+      if (config['status'] == 'online') {
+        connStatus = ConnectionStatus.connected;
+      } else if (config['status'] == 'unprotected') {
+        connStatus = ConnectionStatus.unprotected;
+      } else if (config['status'] == 'auth_error') {
+        connStatus = ConnectionStatus.unauthorized;
+      }
+
+      final (x, y) = _gridPosition(idx);
+      idx++;
+      return ProjectorNode(
+        id: '${DateTime.now().microsecondsSinceEpoch}_${rand.nextInt(100000)}_$idx',
+        name: config['name'] ?? 'Projector ${state.length + idx}',
+        ipAddress: config['ip'] as String,
+        brand: _projectorBrandFromConfig(config['brand']),
+        port: config['port'] ?? 1024,
+        login: config['login'] ?? '',
+        password: config['password'] ?? '',
+        x: x,
+        y: y,
+        connectionStatus: connStatus,
+      );
+    }).toList();
+
+    _saveSnapshot();
+    state = [...state, ...newNodes];
+    _notifyStateChanged();
+
+    // Trigger an asynchronous ping for any newly added offline nodes
+    for (var node in newNodes) {
+      if (node.connectionStatus != ConnectionStatus.unauthorized) {
+        _pollSingleProjector(node);
+      }
+    }
+  }
+
+  Future<void> sendCommandToSelected(String cmd) {
+    final selected = ref.read(selectionProvider);
+    return _dispatchToNodes(state.where((n) => selected.contains(n.id)), cmd);
+  }
+
+  Future<void> sendCommandToConfirmedNodes(
+    List<ProjectorNode> confirmed,
+    String command,
+  ) async {
+    // A selection change while the dialog is open must not add new recipients.
+    await _dispatchToNodes(confirmed.map(_currentEndpoint).nonNulls, command);
+  }
+
+  Future<bool> movePanasonicLens(List<ProjectorNode> nodes, String command) {
+    final selected = ref.read(selectionProvider);
+    return _dispatchToNodes(
+      nodes
+          .map(_currentEndpoint)
+          .nonNulls
+          .where(
+            (node) =>
+                node.brand == ProjectorBrand.panasonic &&
+                selected.contains(node.id),
+          ),
+      command,
+    );
+  }
+
+  Future<String?> readPanasonicSetting(
+    ProjectorNode target,
+    String query,
+  ) async {
+    final node = _currentEndpoint(target);
+    if (node == null ||
+        node.brand != ProjectorBrand.panasonic ||
+        (node.connectionStatus != ConnectionStatus.connected &&
+            node.connectionStatus != ConnectionStatus.unprotected)) {
+      return null;
+    }
+    final reply = await _driverRegistry
+        .forNode(node)
+        .queryLegacyCommand(node, query);
+    return _currentEndpoint(node) == null ? null : reply?.trim();
+  }
+
+  Future<PanasonicInputs?> readPanasonicInputs(ProjectorNode target) async {
+    final node = _currentEndpoint(target);
+    if (node == null || node.brand != ProjectorBrand.panasonic) return null;
+    return (_driverRegistry.forNode(node) as PanasonicDriver).readInputs(node);
+  }
+
+  Future<({bool accepted, String? current})> selectPanasonicInput(
+    ProjectorNode target,
+    int protocolClass,
+    PanasonicInput input,
+  ) async {
+    final node = _currentEndpoint(target);
+    if (node == null ||
+        node.brand != ProjectorBrand.panasonic ||
+        (node.connectionStatus != ConnectionStatus.connected &&
+            node.connectionStatus != ConnectionStatus.unprotected)) {
+      return (accepted: false, current: null);
+    }
+
+    final result = await (_driverRegistry.forNode(node) as PanasonicDriver)
+        .selectInput(node, protocolClass, input.id);
+    final current = _currentEndpoint(node);
+    if (current == null) return (accepted: false, current: null);
+    _logEvent(
+      LogEvent(
+        severity: result.accepted ? LogSeverity.info : LogSeverity.error,
+        type: LogEventType.command,
+        message: result.accepted
+            ? 'Sent: Input ${input.name}'
+            : 'Failed: Input ${input.name}',
+        projectorIp: current.ipAddress,
+        projectorName: current.name,
+      ),
+    );
+    if (input.named && result.current == input.id) {
+      state = [
+        for (final n in state)
+          if (n.id == current.id) n.copyWith(input: input.name) else n,
+      ];
+      _notifyStateChanged();
+    }
+    return result;
+  }
+
+  Future<Map<String, dynamic>> readChristieKeystone(
+    ProjectorNode node,
+    String code,
+  ) => (_driverRegistry.forNode(node) as ChristieDriver).readKeystone(
+    node,
+    code,
+  );
+
+  Future<bool> setChristieKeystone(
+    ProjectorNode node,
+    String code,
+    Map<String, int> values,
+  ) async {
+    final target = state
+        .where(
+          (item) =>
+              item.id == node.id &&
+              item.ipAddress == node.ipAddress &&
+              item.port == node.port &&
+              item.brand == ProjectorBrand.christie,
+        )
+        .firstOrNull;
+    if (target == null) return false;
+    return (_driverRegistry.forNode(target) as ChristieDriver).setKeystone(
+      target,
+      code,
+      values,
+    );
+  }
+
+  Future<Map<String, dynamic>> readChristieMenu(
+    ProjectorNode node,
+    String code,
+  ) => (_driverRegistry.forNode(node) as ChristieDriver).readMenu(node, code);
+
+  Future<Map<String, dynamic>> readChristieControl(
+    ProjectorNode node,
+    String code,
+  ) =>
+      (_driverRegistry.forNode(node) as ChristieDriver).readControl(node, code);
+
+  ProjectorNode _currentWarpTarget(ProjectorNode node) {
+    final target = state
+        .where(
+          (item) =>
+              item.id == node.id &&
+              item.brand == ProjectorBrand.christie &&
+              item.ipAddress == node.ipAddress &&
+              item.port == node.port,
+        )
+        .firstOrNull;
+    if (target == null) throw StateError('The selected projector has changed.');
+    return target;
+  }
+
+  Future<List<int>> freeChristieWarpSlots(
+    ProjectorNode node, {
+    bool live = false,
+  }) {
+    final target = _currentWarpTarget(node);
+    return (_driverRegistry.forNode(target) as ChristieDriver).freeWarpSlots(
+      target,
+      live: live,
+    );
+  }
+
+  Future<void> applyChristieWarpMap(
+    ProjectorNode node,
+    ChristieWarpMap map,
+    int slot,
+    String name, {
+    bool live = false,
+  }) async {
+    final target = _currentWarpTarget(node);
+    await (_driverRegistry.forNode(target) as ChristieDriver).applyWarpMap(
+      target,
+      map,
+      slot,
+      name,
+      live: live,
+    );
+    if (live) return;
+    _logEvent(
+      LogEvent(
+        severity: LogSeverity.success,
+        type: LogEventType.command,
+        message: 'Applied Warp $name to slot $slot',
+        projectorIp: target.ipAddress,
+        projectorName: target.name,
+      ),
+    );
+  }
+
+  Future<bool> setChristieControl(
+    ProjectorNode node,
+    String code,
+    Object? value,
+  ) async {
+    final current = state.where((n) => n.id == node.id).firstOrNull;
+    if (current == null || current.brand != ProjectorBrand.christie) {
+      return false;
+    }
+    final success = await (_driverRegistry.forNode(current) as ChristieDriver)
+        .setControl(current, code, value);
+    _logEvent(
+      LogEvent(
+        severity: success ? LogSeverity.info : LogSeverity.error,
+        type: LogEventType.command,
+        message:
+            '${success ? 'Accepted' : 'Failed'}: Christie $code${value == null ? '' : ' = $value'}',
+        projectorIp: current.ipAddress,
+        projectorName: current.name,
+      ),
+    );
+    return success;
+  }
+
+  /// Runs the guarded Panasonic reset/English/QUAD/four-lamp workflow for the
+  /// currently selected projectors. The service password is never persisted.
+  Future<void> igniteSelected({String servicePassword = ''}) async {
+    final selected = ref.read(selectionProvider);
+    final targets = state.where((n) => selected.contains(n.id)).toList();
+    for (final node in targets) {
+      final driver = _driverRegistry.forNode(node);
+      if (node.isPanasonicLaser || driver is! FourLampCapableDriver) {
+        _logEvent(
+          LogEvent(
+            severity: LogSeverity.warning,
+            type: LogEventType.command,
+            message: 'Four-lamp startup is not supported for ${node.name}',
+            projectorIp: node.ipAddress,
+            projectorName: node.name,
+          ),
+        );
+        continue;
+      }
+      final fourLampDriver = driver as FourLampCapableDriver;
+      _logEvent(
+        LogEvent(
+          severity: LogSeverity.info,
+          type: LogEventType.command,
+          message: 'Starting four-lamp startup workflow',
+          projectorIp: node.ipAddress,
+          projectorName: node.name,
+        ),
+      );
+      try {
+        await fourLampDriver.igniteAllLamps(
+          node,
+          servicePassword: servicePassword,
+          onProgress: (message) => _logEvent(
+            LogEvent(
+              severity: LogSeverity.info,
+              type: LogEventType.command,
+              message: message,
+              projectorIp: node.ipAddress,
+              projectorName: node.name,
+            ),
+          ),
+        );
+        _logEvent(
+          LogEvent(
+            severity: LogSeverity.success,
+            type: LogEventType.command,
+            message: 'Four-lamp startup complete (4/4)',
+            projectorIp: node.ipAddress,
+            projectorName: node.name,
+          ),
+        );
+        await _pollSingleProjector(node);
+      } catch (error) {
+        _logEvent(
+          LogEvent(
+            severity: LogSeverity.error,
+            type: LogEventType.command,
+            message: 'Four-lamp startup failed: $error',
+            projectorIp: node.ipAddress,
+            projectorName: node.name,
+          ),
+        );
+      }
+    }
+  }
+
+  // Caps how many TCP connections _dispatchToNodes and _pollAllProjectors
+  // open at once. Firing every node in one Future.wait would open one socket
+  // per target with no ceiling — fine for a handful of projectors, but large
+  // installs (100+) could push the controlling machine's open-file-descriptor
+  // limit. Batches keep both operations effectively simultaneous while
+  // bounding peak socket usage, the same way scanNetwork bounds concurrent
+  // scan probes.
+  static const _networkBatchSize = 100;
+
+  /// Sends [cmd] to every reachable node in [nodes] concurrently in batches
+  /// of [_networkBatchSize], rather than awaiting each one's TCP round-trip
+  /// in sequence.
+  Future<bool> _dispatchToNodes(
+    Iterable<ProjectorNode> nodes,
+    String cmd,
+  ) async {
+    final requested = nodes.toList();
+    if (requested.map((n) => n.brand).toSet().length > 1 &&
+        projectorCommandFromLegacy(cmd) == null) {
+      _logEvent(
+        LogEvent(
+          severity: LogSeverity.warning,
+          type: LogEventType.command,
+          message: 'Select one brand for manufacturer-specific commands',
+        ),
+      );
+      return false;
+    }
+    final targets = requested
+        .where(
+          (n) =>
+              n.connectionStatus == ConnectionStatus.connected ||
+              n.connectionStatus == ConnectionStatus.unprotected,
+        )
+        .toList();
+
+    var succeeded = targets.isNotEmpty;
+    for (var start = 0; start < targets.length; start += _networkBatchSize) {
+      final batch = targets.sublist(
+        start,
+        (start + _networkBatchSize).clamp(0, targets.length),
+      );
+      final results = await Future.wait(
+        batch.map((node) async {
+          final driver = _driverRegistry.forNode(node);
+          final commonCommand = projectorCommandFromLegacy(cmd);
+          final success = commonCommand != null
+              ? await driver.sendCommand(node, commonCommand)
+              : await driver.sendLegacyCommand(node, cmd);
+          _logEvent(
+            LogEvent(
+              severity: success ? LogSeverity.info : LogSeverity.error,
+              type: LogEventType.command,
+              message: success
+                  ? 'Sent: ${commandLabel(cmd)}'
+                  : 'Failed: ${commandLabel(cmd)}',
+              projectorIp: node.ipAddress,
+              projectorName: node.name,
+            ),
+          );
+          if (success) {
+            _applyOptimisticUpdate(node.id, cmd);
+          }
+          return success;
+        }),
+      );
+      succeeded = succeeded && results.every((success) => success);
+    }
+    return succeeded;
+  }
+
+  // Helper to fetch a single specific telemetry string without hitting the entire sequence
+  Future<void> _pollSpecificTelemetry(
+    ProjectorNode initialNode,
+    String command,
+  ) async {
+    // Re-find the node to ensure we have the most current credentials/IP
+    final idx = state.indexWhere((n) => n.id == initialNode.id);
+    if (idx == -1) return;
+    final node = state[idx];
+
+    final response = await _driverRegistry
+        .forNode(node)
+        .queryLegacyCommand(node, command);
+
+    if (response != null &&
+        response != 'Timeout' &&
+        !response.contains('Error') &&
+        !response.contains('ERRA')) {
+      state = state.map((n) {
+        if (n.id == node.id) {
+          if (command == 'QSH') {
+            return n.copyWith(
+              shutterStatus: response == '1'
+                  ? ShutterStatus.closed
+                  : ShutterStatus.open,
+            );
+          }
+          // Add other specific telemetry command parses here if needed later
+        }
+        return n;
+      }).toList();
+    }
+  }
+
+  Future<void> sendCommandToGroup(String groupId, String cmd) =>
+      _dispatchToNodes(state.where((n) => n.groupId == groupId), cmd);
+
+  Future<void> sendCommandToAll(String cmd) => _dispatchToNodes(state, cmd);
+
+  void _applyOptimisticUpdate(String nodeId, String cmd) {
+    // Christie reports warming/cooling asynchronously; don't label a newly
+    // accepted power request as a completed transition.
+    final christie = state
+        .where((n) => n.id == nodeId && n.brand == ProjectorBrand.christie)
+        .firstOrNull;
+    if (christie != null) {
+      for (final seconds
+          in (cmd == 'PON' || cmd == 'POF')
+              ? [1, 3, 8, 15, 30, 60, 120, 180, 240]
+              : [1]) {
+        late Timer timer;
+        timer = Timer(Duration(seconds: seconds), () {
+          _optimisticTimers.remove(timer);
+          final current = state.where((n) => n.id == nodeId).firstOrNull;
+          if (current != null) unawaited(_pollSingleProjector(current));
+        });
+        _optimisticTimers.add(timer);
+      }
+      return;
+    }
+    if (cmd == 'PON' || cmd == 'POF') {
+      final node = state.where((n) => n.id == nodeId).firstOrNull;
+      if (node != null) {
+        unawaited(_pollPanasonicHealth(node));
+        late Timer t;
+        t = Timer(Duration(seconds: cmd == 'PON' ? 8 : 5), () {
+          _optimisticTimers.remove(t);
+          _pollSpecificTelemetry(node, 'QSH');
+        });
+        _optimisticTimers.add(t);
+      }
+    } else if (cmd == 'OSH:0') {
+      state = state
+          .map(
+            (n) => n.id == nodeId
+                ? n.copyWith(shutterStatus: ShutterStatus.open)
+                : n,
+          )
+          .toList();
+      _notifyStateChanged();
+    } else if (cmd == 'OSH:1') {
+      state = state
+          .map(
+            (n) => n.id == nodeId
+                ? n.copyWith(shutterStatus: ShutterStatus.closed)
+                : n,
+          )
+          .toList();
+      _notifyStateChanged();
+    }
+  }
+
+  static const double _workspaceWidth = 3000.0;
+  static const double _workspaceHeight = 3000.0;
+
+  static double _clampX(double x) =>
+      x.clamp(0.0, _workspaceWidth - projectorCardWidth);
+  static double _clampY(double y) =>
+      y.clamp(0.0, _workspaceHeight - projectorCardHeight);
+
+  void setNodePositionsFromDrag(
+    String id,
+    Offset totalDelta,
+    Map<String, Offset> startPositions,
+  ) {
+    final targetNode = state.where((n) => n.id == id).firstOrNull;
+    if (targetNode == null) return;
+    final selected = ref.read(selectionProvider);
+    if (selected.contains(id)) {
+      state = state.map((node) {
+        final start = startPositions[node.id];
+        if (selected.contains(node.id) && start != null) {
+          return node.copyWith(
+            x: _clampX(start.dx + totalDelta.dx),
+            y: _clampY(start.dy + totalDelta.dy),
+          );
+        }
+        return node;
+      }).toList();
+    } else {
+      final start = startPositions[id];
+      if (start == null) return;
+      state = state.map((node) {
+        if (node.id == id) {
+          return node.copyWith(
+            x: _clampX(start.dx + totalDelta.dx),
+            y: _clampY(start.dy + totalDelta.dy),
+          );
+        }
+        return node;
+      }).toList();
+    }
+  }
+
+  Future<ChristieSettingsResult> applyChristieSettings(
+    ProjectorNode target, {
+    ChristieNetworkSettings? network,
+  }) async {
+    final current = state
+        .where(
+          (n) =>
+              n.id == target.id &&
+              n.brand == ProjectorBrand.christie &&
+              n.ipAddress == target.ipAddress &&
+              n.port == target.port &&
+              n.login == target.login &&
+              n.password == target.password,
+        )
+        .firstOrNull;
+    if (current == null ||
+        (network != null &&
+            (network.error != null ||
+                state.any(
+                  (n) => n.id != current.id && n.ipAddress == network.ip,
+                )))) {
+      return ChristieSettingsResult.rejected;
+    }
+    final driver = _driverRegistry.forNode(current) as ChristieDriver;
+    final result = network == null
+        ? await driver.factoryReset(current)
+        : await driver.changeNetwork(current, network);
+    _logEvent(
+      LogEvent(
+        severity: result == ChristieSettingsResult.accepted
+            ? LogSeverity.info
+            : LogSeverity.warning,
+        type: LogEventType.command,
+        message:
+            '${network == null ? 'Factory reset' : 'Change IP to ${network.ip}'}: ${result.name}',
+        projectorIp: current.ipAddress,
+        projectorName: current.name,
+      ),
+    );
+    final stillCurrent = state.any(
+      (n) =>
+          n.id == current.id &&
+          n.ipAddress == current.ipAddress &&
+          n.port == current.port &&
+          n.brand == current.brand &&
+          n.login == current.login &&
+          n.password == current.password,
+    );
+    // A network change can close the connection before its reply arrives.
+    // Follow the requested address without replaying the device command.
+    if (result != ChristieSettingsResult.rejected &&
+        network != null &&
+        stillCurrent) {
+      updateNode(
+        current.id,
+        network.ip,
+        current.port,
+        current.login,
+        current.password,
+        current.brand,
+      );
+    }
+    return result;
+  }
+
+  void updateNode(
+    String id,
+    String ip,
+    int port,
+    String login,
+    String password,
+    ProjectorBrand brand,
+  ) {
+    _saveSnapshot();
+    state = state.map((node) {
+      if (node.id == id) {
+        return node.copyWith(
+          ipAddress: ip,
+          brand: brand,
+          port: port,
+          login: login,
+          password: password,
+          lensThrowRatio: null,
+          connectionStatus: ConnectionStatus.offline,
+        );
+      }
+      return node;
+    }).toList();
+    _notifyStateChanged();
+    final targetNode = state.where((node) => node.id == id).firstOrNull;
+    if (targetNode != null) {
+      _driverRegistry.retainNodes(state);
+      _healthDue.remove(id);
+      _missedHealthReads.remove(id);
+      _pollSingleProjector(targetNode);
+    }
+  }
+
+  static ProjectorBrand _projectorBrandFromConfig(Object? value) {
+    if (value is ProjectorBrand) return value;
+    return ProjectorBrand.values.firstWhere(
+      (brand) => brand.name == value,
+      orElse: () => ProjectorBrand.panasonic,
+    );
+  }
+
+  void deleteSelected() {
+    _saveSnapshot();
+    final selected = ref.read(selectionProvider);
+    state = state.where((node) => !selected.contains(node.id)).toList();
+    _prunePollingState();
+    ref.read(selectionProvider.notifier).clear();
+    _notifyStateChanged();
+  }
+
+  void deleteNode(String id) {
+    _saveSnapshot();
+    state = state.where((node) => node.id != id).toList();
+    _prunePollingState();
+    ref.read(selectionProvider.notifier).removeIds([id]);
+    _notifyStateChanged();
+  }
+
+  void _prunePollingState() {
+    final remaining = state.map((node) => node.id).toSet();
+    _healthDue.removeWhere((id, _) => !remaining.contains(id));
+    _missedHealthReads.removeWhere((id, _) => !remaining.contains(id));
+    _driverRegistry.retainNodes(state);
+    _lastSignals.removeWhere((id, _) => !remaining.contains(id));
+  }
+
+  void snapNodeToGrid(String id) {
+    double snap(double val) => (val / 20).round() * 20.0;
+    final targetNode = state.where((n) => n.id == id).firstOrNull;
+    if (targetNode == null) return;
+    final selected = ref.read(selectionProvider);
+    if (selected.contains(id)) {
+      state = state.map((node) {
+        if (selected.contains(node.id)) {
+          return node.copyWith(
+            x: _clampX(snap(node.x)),
+            y: _clampY(snap(node.y)),
+          );
+        }
+        return node;
+      }).toList();
+    } else {
+      state = state.map((node) {
+        if (node.id == id) {
+          return node.copyWith(
+            x: _clampX(snap(node.x)),
+            y: _clampY(snap(node.y)),
+          );
+        }
+        return node;
+      }).toList();
+    }
+  }
+
+  void selectNodeOnDown(String id, {bool multiSelect = false}) {
+    final targetNode = state.where((n) => n.id == id).firstOrNull;
+    if (targetNode == null) return;
+    final selectionNotifier = ref.read(selectionProvider.notifier);
+    if (multiSelect) {
+      selectionNotifier.toggle(id);
+    } else {
+      // If not selected, select it and deselect others
+      // If already selected, do nothing on mouse down to allow dragging multiple
+      if (!ref.read(selectionProvider).contains(id)) {
+        selectionNotifier.selectOnly(id);
+      }
+    }
+  }
+
+  void selectNodeOnTap(String id, {bool multiSelect = false}) {
+    if (!multiSelect) {
+      // On mouse up without drag, if no modifier key is pressed, ensure only this node is selected
+      ref.read(selectionProvider.notifier).selectOnly(id);
+    }
+  }
+
+  void deselectAll() {
+    ref.read(selectionProvider.notifier).clear();
+  }
+
+  void selectAll() {
+    ref.read(selectionProvider.notifier).set(state.map((n) => n.id).toSet());
+  }
+
+  void selectNodesInGroup(String groupId) {
+    final ids = state
+        .where((n) => n.groupId == groupId)
+        .map((n) => n.id)
+        .toSet();
+    ref.read(selectionProvider.notifier).set(ids);
+  }
+
+  Set<String> _preDragSelection = {};
+
+  void startMarqueeSelection({bool append = false}) {
+    if (append) {
+      _preDragSelection = Set<String>.of(ref.read(selectionProvider));
+    } else {
+      _preDragSelection = {};
+      ref.read(selectionProvider.notifier).clear();
+    }
+  }
+
+  void endMarqueeSelection() {
+    _preDragSelection.clear();
+  }
+
+  void selectNodesInRect(Rect selectionRect, {bool append = false}) {
+    final next = <String>{};
+    for (final node in state) {
+      // Fixed size for cards for intersection logic (120x100 based on 6x5 grid cells)
+      final nodeRect = Rect.fromLTWH(
+        node.x,
+        node.y,
+        projectorCardWidth,
+        projectorCardHeight,
+      );
+      final isOverlapping = selectionRect.overlaps(nodeRect);
+
+      if (append) {
+        final wasSelected = _preDragSelection.contains(node.id);
+        // If appending (Ctrl/Cmd pressed): toggle the state of overlapping items
+        if (isOverlapping ? !wasSelected : wasSelected) {
+          next.add(node.id);
+        }
+      } else {
+        // Normal selection: only overlapping items are selected
+        if (isOverlapping) next.add(node.id);
+      }
+    }
+    ref.read(selectionProvider.notifier).set(next);
+  }
+}
+
+class _WorkspaceSnapshot {
+  final List<ProjectorNode> nodes;
+  final List<ProjectorGroup> groups;
+
+  const _WorkspaceSnapshot({required this.nodes, required this.groups});
+}

@@ -1,0 +1,136 @@
+import 'package:riverpod_annotation/riverpod_annotation.dart';
+
+import '../../../../core/services/osc_service.dart';
+import '../../domain/projector_node.dart';
+import '../../domain/log_event.dart';
+import 'app_settings_provider.dart';
+import 'custom_commands_provider.dart';
+import 'event_log_provider.dart';
+import 'workspace_provider.dart';
+
+part 'osc_provider.g.dart';
+
+@Riverpod(keepAlive: true)
+class OscNotifier extends _$OscNotifier {
+  final OscService _service = OscService();
+
+  @override
+  bool build() {
+    ref.onDispose(() {
+      _service.stop();
+    });
+    return false; // not active initially
+  }
+
+  void _wireCallbacks() {
+    _service.onCommand =
+        ({
+          required String ntcontrolCmd,
+          String? groupId,
+          bool all = false,
+        }) async {
+          final wsNotifier = ref.read(workspaceProvider.notifier);
+
+          String target;
+          if (all) {
+            target = 'all projectors';
+          } else if (groupId != null) {
+            final group = wsNotifier.groups
+                .where((g) => g.id == groupId)
+                .firstOrNull;
+            target = group != null ? 'group: ${group.oscAddress}' : 'group';
+          } else {
+            target = 'unknown';
+          }
+          ref
+              .read(eventLogProvider.notifier)
+              .log(
+                LogEvent(
+                  severity: LogSeverity.info,
+                  type: LogEventType.osc,
+                  message: 'OSC → ${commandLabel(ntcontrolCmd)} ($target)',
+                ),
+              );
+
+          if (all) {
+            await wsNotifier.sendCommandToAll(ntcontrolCmd);
+          } else if (groupId != null) {
+            await wsNotifier.sendCommandToGroup(groupId, ntcontrolCmd);
+          }
+        };
+
+    _service.getStatus = () {
+      final nodes = ref.read(workspaceProvider);
+      final online = nodes
+          .where(
+            (n) =>
+                n.connectionStatus == ConnectionStatus.connected ||
+                n.connectionStatus == ConnectionStatus.unprotected,
+          )
+          .length;
+      final offline = nodes
+          .where((n) => n.connectionStatus == ConnectionStatus.offline)
+          .length;
+      final warnings = nodes
+          .where(
+            (n) =>
+                n.connectionStatus == ConnectionStatus.unauthorized ||
+                n.errors != 'NO ERRORS' &&
+                    n.errors != '-' &&
+                    !n.errors.startsWith('N/A') &&
+                    !n.errors.startsWith('UNAVAILABLE'),
+          )
+          .length;
+      return (online: online, offline: offline, warnings: warnings);
+    };
+
+    _service.resolveGroupId = (String oscAddress) {
+      final groups = ref.read(workspaceProvider.notifier).groups;
+      for (final g in groups) {
+        if (g.oscAddress == oscAddress) return g.id;
+      }
+      return null;
+    };
+
+    _service.resolveCustomCommand = (String slug) =>
+        ref.read(customCommandsProvider.notifier).resolveBySlug(slug);
+  }
+
+  Future<void> start() async {
+    final settings = ref.read(appSettingsProvider);
+    _wireCallbacks();
+    await _service.start(
+      networkDevice: settings.oscNetworkDevice,
+      receivePort: settings.oscReceivePort,
+      sendIp: settings.oscSendIp,
+      sendPort: settings.oscSendPort,
+    );
+    state = _service.isActive;
+    ref.read(appSettingsProvider.notifier).setOscActive(true);
+
+    // Push status on every state change
+    ref.read(workspaceProvider.notifier).onStateChanged = () {
+      _service.sendStatusIfActive();
+    };
+  }
+
+  Future<void> stop() async {
+    await _service.stop();
+    state = false;
+    ref.read(appSettingsProvider.notifier).setOscActive(false);
+    ref.read(workspaceProvider.notifier).onStateChanged = null;
+  }
+
+  Future<void> toggle() async {
+    if (state) {
+      await stop();
+    } else {
+      await start();
+    }
+  }
+
+  /// Call after polling to broadcast status.
+  void sendStatusIfActive() {
+    _service.sendStatusIfActive();
+  }
+}

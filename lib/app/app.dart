@@ -1,10 +1,11 @@
 import 'dart:async';
+import 'dart:ffi';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../core/services/windows_updates.dart';
+import '../core/services/desktop_updates.dart';
 import '../core/theme/app_theme.dart';
 import '../features/workspace/presentation/providers/app_settings_provider.dart';
 import '../features/workspace/presentation/screens/main_workspace_screen.dart';
@@ -24,17 +25,17 @@ class _MyAppState extends ConsumerState<MyApp> {
   @override
   void initState() {
     super.initState();
-    if (Platform.isWindows &&
+    if ((Platform.isWindows || Abi.current() == Abi.macosArm64) &&
         const bool.fromEnvironment('dart.vm.product') &&
-        WindowsUpdates.configured.enabled) {
+        DesktopUpdates.configured.enabled) {
       _updateTimer = Timer(const Duration(seconds: 3), _checkForUpdates);
     }
   }
 
   Future<void> _checkForUpdates() async {
-    WindowsUpdate? update;
+    DesktopUpdate? update;
     try {
-      update = await WindowsUpdates.configured.check();
+      update = await DesktopUpdates.configured.check();
     } on Exception {
       // Offline operation does not depend on the update server.
     } finally {

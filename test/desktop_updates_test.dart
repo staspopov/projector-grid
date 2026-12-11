@@ -1,8 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:projector_grid/core/services/windows_updates.dart';
+import 'package:projector_grid/core/services/desktop_updates.dart';
 
 void main() {
-  const updates = WindowsUpdates('example-owner/projector-grid');
+  const updates = DesktopUpdates('example-owner/projector-grid');
   const file = 'ProjectorGrid_Setup_1.10.0.exe';
   const url =
       'https://github.com/example-owner/projector-grid/releases/download/v1.10.0/$file';
@@ -16,7 +16,7 @@ void main() {
   };
 
   test('an unconfigured build skips update checks', () async {
-    const disabled = WindowsUpdates('');
+    const disabled = DesktopUpdates('');
     expect(disabled.enabled, isFalse);
     expect(await disabled.check(), isNull);
     expect(disabled.fromRelease('1.4.1', release), isNull);
@@ -52,4 +52,26 @@ void main() {
       );
     },
   );
+
+  test('macOS only offers its matching ARM64 DMG', () {
+    const macUpdates = DesktopUpdates(
+      'example-owner/projector-grid',
+      platform: UpdatePlatform.macosArm64,
+    );
+    const dmg = 'ProjectorGrid-macOS-arm64-1.10.0.dmg';
+    const dmgUrl =
+        'https://github.com/example-owner/projector-grid/releases/download/v1.10.0/$dmg';
+    final macRelease = {
+      ...release,
+      'assets': [
+        {'name': dmg, 'state': 'uploaded', 'browser_download_url': dmgUrl},
+      ],
+    };
+    expect(macUpdates.fromRelease('1.9.9', release), isNull);
+    expect(updates.fromRelease('1.9.9', macRelease), isNull);
+    expect(
+      macUpdates.fromRelease('1.9.9', macRelease)?.download.toString(),
+      dmgUrl,
+    );
+  });
 }

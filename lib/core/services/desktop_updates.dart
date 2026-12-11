@@ -3,32 +3,47 @@ import 'dart:io';
 
 import 'package:package_info_plus/package_info_plus.dart';
 
-class WindowsUpdate {
-  const WindowsUpdate(this.version, this.download);
+enum UpdatePlatform { windows, macosArm64 }
+
+class DesktopUpdate {
+  const DesktopUpdate(this.version, this.download, this.platform);
 
   final String version;
   final Uri download;
+  final UpdatePlatform platform;
 
   Future<void> openDownload() async {
-    final result = await Process.run('rundll32.exe', [
-      'url.dll,FileProtocolHandler',
-      download.toString(),
-    ]);
+    final result = switch (platform) {
+      UpdatePlatform.windows => await Process.run('rundll32.exe', [
+        'url.dll,FileProtocolHandler',
+        download.toString(),
+      ]),
+      UpdatePlatform.macosArm64 => await Process.run('/usr/bin/open', [
+        download.toString(),
+      ]),
+    };
     if (result.exitCode != 0) throw StateError('Could not open download');
   }
 }
 
-class WindowsUpdates {
-  const WindowsUpdates(this.repository);
+class DesktopUpdates {
+  const DesktopUpdates(
+    this.repository, {
+    this.platform = UpdatePlatform.windows,
+  });
 
-  static const configured = WindowsUpdates(
+  static final configured = DesktopUpdates(
     String.fromEnvironment('PROJECTOR_GRID_UPDATE_REPOSITORY'),
+    platform: Platform.isMacOS
+        ? UpdatePlatform.macosArm64
+        : UpdatePlatform.windows,
   );
   final String repository;
+  final UpdatePlatform platform;
   bool get enabled => repository.isNotEmpty;
   static final _version = RegExp(r'^v?(\d+)\.(\d+)\.(\d+)$');
 
-  Future<WindowsUpdate?> check() async {
+  Future<DesktopUpdate?> check() async {
     if (!enabled) return null;
     final info = await PackageInfo.fromPlatform();
     final client = HttpClient()
@@ -53,7 +68,7 @@ class WindowsUpdates {
     }
   }
 
-  WindowsUpdate? fromRelease(String installed, Object? release) {
+  DesktopUpdate? fromRelease(String installed, Object? release) {
     if (!enabled ||
         release is! Map ||
         release['draft'] != false ||
@@ -72,7 +87,10 @@ class WindowsUpdates {
     if (order <= 0) return null;
 
     final version = tag.startsWith('v') ? tag.substring(1) : tag;
-    final file = 'ProjectorGrid_Setup_$version.exe';
+    final file = switch (platform) {
+      UpdatePlatform.windows => 'ProjectorGrid_Setup_$version.exe',
+      UpdatePlatform.macosArm64 => 'ProjectorGrid-macOS-arm64-$version.dmg',
+    };
     final url = Uri.https(
       'github.com',
       '/$repository/releases/download/$tag/$file',
@@ -87,6 +105,6 @@ class WindowsUpdates {
         )) {
       return null;
     }
-    return WindowsUpdate(version, url);
+    return DesktopUpdate(version, url, platform);
   }
 }

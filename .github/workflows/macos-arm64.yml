@@ -24,13 +24,15 @@ jobs:
           test "$(uname -m)" = arm64
           flutter config --enable-macos-arm64-only
           flutter pub get --enforce-lockfile
-          flutter build macos --release --no-pub
+          flutter build macos --release --no-pub \
+            --dart-define=PROJECTOR_GRID_UPDATE_REPOSITORY=staspopov/projector-grid-releases
       - name: Test projector networking and OSC
         run: |
           flutter test --no-pub \
             test/christie_discovery_test.dart test/christie_signal_test.dart \
             test/panasonic_health_test.dart test/workspace_polling_test.dart \
-            test/osc_loopback_test.dart test/projector_card_signal_test.dart
+            test/osc_loopback_test.dart test/projector_card_signal_test.dart \
+            test/desktop_updates_test.dart
       - name: Verify and package
         shell: bash
         run: |

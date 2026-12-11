@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../../core/services/app_config_dir.dart';
@@ -139,7 +140,9 @@ class ProjectStateNotifier extends _$ProjectStateNotifier {
   }
 
   Future<void> openProject(String path) async {
+    var macAccess = false;
     try {
+      macAccess = await _beginMacFileAccess(path);
       final file = File(path);
       if (!await file.exists()) {
         state = state.copyWith(
@@ -181,6 +184,9 @@ class ProjectStateNotifier extends _$ProjectStateNotifier {
               message: 'Failed to open project: $e',
             ),
           );
+    } finally {
+      if (macAccess)
+        await _macFiles.invokeMethod<void>('endAccess', {'path': path});
     }
   }
 
@@ -207,11 +213,18 @@ class ProjectStateNotifier extends _$ProjectStateNotifier {
 
     final path = await showProjectSaveDialog(defaultName);
     if (path == null) return false;
-    final filePath = path.endsWith('.pgrid') ? path : '$path.pgrid';
+    final filePath = path.toLowerCase().endsWith('.pgrid')
+        ? path
+        : '$path.pgrid';
     return _writeToFile(filePath);
   }
 
-  // ── Native file dialogs (no plugin — uses OS shell) ───────────────────────
+  static const _macFiles = MethodChannel('projector_grid/project_files');
+
+  static Future<bool> _beginMacFileAccess(String path) async =>
+      Platform.isMacOS &&
+      (await _macFiles.invokeMethod<bool>('beginAccess', {'path': path}) ??
+          false);
 
   static Future<String?> showProjectOpenDialog({
     bool twist = false,
@@ -246,12 +259,7 @@ if ($r -eq 'OK') { Write-Output $dialog.FileName }
       final path = result.stdout.toString().trim();
       return path.isEmpty ? null : path;
     } else if (Platform.isMacOS) {
-      final result = await Process.run('osascript', [
-        '-e',
-        'POSIX path of (choose file with prompt "Open Project" of type {"$extension"})',
-      ]);
-      final path = result.stdout.toString().trim();
-      return path.isEmpty ? null : path;
+      return _macFiles.invokeMethod<String>('open', {'extension': extension});
     }
     return null;
   }
@@ -289,20 +297,18 @@ if (\$r -eq 'OK') { Write-Output \$dialog.FileName }
       final path = result.stdout.toString().trim();
       return path.isEmpty ? null : path;
     } else if (Platform.isMacOS) {
-      // Escape double quotes for the AppleScript string literal.
-      final escaped = safeName.replaceAll('"', '\\"');
-      final result = await Process.run('osascript', [
-        '-e',
-        'POSIX path of (choose file name with prompt "Save Project" default name "$escaped")',
-      ]);
-      final path = result.stdout.toString().trim();
-      return path.isEmpty ? null : path;
+      return _macFiles.invokeMethod<String>('save', {
+        'extension': extension,
+        'name': safeName,
+      });
     }
     return null;
   }
 
   Future<bool> _writeToFile(String path) async {
+    var macAccess = false;
     try {
+      macAccess = await _beginMacFileAccess(path);
       final wsNotifier = ref.read(workspaceProvider.notifier);
       final nodes = ref.read(workspaceProvider);
       final groups = wsNotifier.groups;
@@ -315,8 +321,11 @@ if (\$r -eq 'OK') { Write-Output \$dialog.FileName }
       });
 
       final file = File(path);
-      await file.parent.create(recursive: true);
+      if (!Platform.isMacOS) await file.parent.create(recursive: true);
       await file.writeAsString(json);
+      if (Platform.isMacOS && !macAccess) {
+        await _macFiles.invokeMethod<void>('remember', {'path': path});
+      }
 
       final updated = _addToRecent(path, state.recentProjects);
       state = state.copyWith(
@@ -328,6 +337,9 @@ if (\$r -eq 'OK') { Write-Output \$dialog.FileName }
       return true;
     } catch (_) {
       return false;
+    } finally {
+      if (macAccess)
+        await _macFiles.invokeMethod<void>('endAccess', {'path': path});
     }
   }
 
@@ -456,7 +468,10 @@ if (\$r -eq 'OK') { Write-Output \$dialog.FileName }
       final file = File(_recentProjectsPath);
       if (!file.existsSync()) return [];
       final list = jsonDecode(file.readAsStringSync()) as List<dynamic>;
-      return list.cast<String>().where((p) => File(p).existsSync()).toList();
+      return list
+          .cast<String>()
+          .where((p) => Platform.isMacOS || File(p).existsSync())
+          .toList();
     } catch (_) {
       return [];
     }

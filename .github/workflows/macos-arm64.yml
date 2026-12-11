@@ -25,6 +25,12 @@ jobs:
           flutter config --enable-macos-arm64-only
           flutter pub get --enforce-lockfile
           flutter build macos --release --no-pub
+      - name: Test projector networking and OSC
+        run: |
+          flutter test --no-pub \
+            test/christie_discovery_test.dart test/christie_signal_test.dart \
+            test/panasonic_health_test.dart test/workspace_polling_test.dart \
+            test/osc_loopback_test.dart test/projector_card_signal_test.dart
       - name: Verify and package
         shell: bash
         run: |
@@ -34,6 +40,11 @@ jobs:
           test "$(lipo -archs "$app/Contents/MacOS/$executable")" = arm64
           test "$(lipo -archs "$app/Contents/Frameworks/App.framework/App")" = arm64
           codesign --verify --deep --strict "$app"
+          /usr/libexec/PlistBuddy -c 'Print :NSLocalNetworkUsageDescription' "$app/Contents/Info.plist"
+          codesign -d --entitlements :- "$app" > app-entitlements.plist
+          for access in client server; do
+            test "$(/usr/libexec/PlistBuddy -c "Print :com.apple.security.network.$access" app-entitlements.plist)" = true
+          done
 
           mkdir -p dist staging
           ditto "$app" "staging/Projector Grid.app"

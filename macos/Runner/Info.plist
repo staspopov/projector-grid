@@ -28,6 +28,8 @@
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Projector Grid connects to projectors, discovers shared projects, and exchanges OSC messages on your local network.</string>
 	<key>FLTEnableImpeller</key>
 	<false/>
 </dict>

@@ -19,13 +19,11 @@ jobs:
           flutter-version: '3.47.5'
           channel: stable
           architecture: arm64
-      - name: Build native macOS app
+      - name: Prepare Flutter dependencies
         run: |
           test "$(uname -m)" = arm64
           flutter config --enable-macos-arm64-only
           flutter pub get --enforce-lockfile
-          flutter build macos --release --no-pub \
-            --dart-define=PROJECTOR_GRID_UPDATE_REPOSITORY=staspopov/projector-grid-releases
       - name: Test projector networking and OSC
         run: |
           flutter test --no-pub \
@@ -33,6 +31,10 @@ jobs:
             test/panasonic_health_test.dart test/workspace_polling_test.dart \
             test/osc_loopback_test.dart test/projector_card_signal_test.dart \
             test/desktop_updates_test.dart
+      - name: Build native macOS app
+        run: |
+          flutter build macos --release --no-pub \
+            --dart-define=PROJECTOR_GRID_UPDATE_REPOSITORY=staspopov/projector-grid-releases
       - name: Verify and package
         shell: bash
         run: |

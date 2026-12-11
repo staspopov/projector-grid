@@ -28,7 +28,7 @@ void main() {
     final sender = await RawDatagramSocket.bind(loopback, 0);
     addTearDown(sender.close);
     sender.send(
-      OSCMessage('/pgrid/all/shutter/open').toBytes(),
+      OSCMessage('/pgrid/all/shutter/open', arguments: []).toBytes(),
       loopback,
       port,
     );

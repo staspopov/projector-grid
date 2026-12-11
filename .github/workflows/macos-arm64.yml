@@ -1,0 +1,49 @@
+name: macOS Apple Silicon
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/macos-arm64]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          architecture: arm64
+      - name: Build native macOS app
+        run: |
+          test "$(uname -m)" = arm64
+          flutter config --enable-macos-arm64-only
+          flutter pub get --enforce-lockfile
+          flutter build macos --release --no-pub
+      - name: Verify and package
+        shell: bash
+        run: |
+          app="build/macos/Build/Products/Release/Projector Grid.app"
+          executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")"
+          test "$(lipo -archs "$app/Contents/MacOS/$executable")" = arm64
+          test "$(lipo -archs "$app/Contents/Frameworks/App.framework/App")" = arm64
+          codesign --verify --deep --strict "$app"
+
+          mkdir -p dist staging
+          ditto "$app" "staging/Projector Grid.app"
+          ln -s /Applications staging/Applications
+          dmg="dist/ProjectorGrid-macOS-arm64-${version}.dmg"
+          hdiutil create -volname "Projector Grid" -srcfolder staging -fs HFS+ -format UDZO "$dmg"
+          hdiutil verify "$dmg"
+          (cd dist && shasum -a 256 ./*.dmg > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ProjectorGrid-macOS-arm64
+          path: dist/
+          if-no-files-found: error

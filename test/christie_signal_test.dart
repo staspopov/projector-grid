@@ -8,6 +8,8 @@ import 'package:projector_grid/features/workspace/infrastructure/drivers/christi
 import 'package:projector_grid/features/workspace/presentation/providers/event_log_provider.dart';
 import 'package:projector_grid/features/workspace/presentation/providers/workspace_provider.dart';
 
+import 'support/christie_http.dart';
+
 Map<String, Object?> video(int idx, bool present, {bool active = true}) => {
   'idx': idx,
   'name': 'HDMI$idx',
@@ -85,7 +87,7 @@ void main() {
     var rejectVideo = false;
     var first = true;
     final notifications = <Map>[];
-    server.listen((request) async {
+    server.serveChristie((request) async {
       final data = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
       Object? result = true;
       Map? error;

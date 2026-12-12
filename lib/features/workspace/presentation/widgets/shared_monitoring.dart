@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:qr/qr.dart';
 
+import '../../../../core/services/datagram_socket.dart';
 import '../../domain/projector_node.dart';
 import '../providers/workspace_provider.dart';
 import '../providers/project_provider.dart';
@@ -73,7 +74,7 @@ class _SharedMonitoringState extends ConsumerState<SharedMonitoring> {
 
   Future<void> _advertise(HttpServer server) async {
     try {
-      final socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      final socket = await bindDatagram(InternetAddress.anyIPv4, 0);
       if (!mounted || _server != server) {
         socket.close();
         return;

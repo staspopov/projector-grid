@@ -14,6 +14,8 @@ void main() {
     expect(find.text('Projector Grid'), findsNothing); // title is not rendered as a widget
     expect(find.text('Recent Projects'), findsOneWidget);
     expect(find.text('Available on LAN'), findsOneWidget);
+    await tester.pump();
+    expect(find.text('Discovery unavailable. Connect by IP.'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

@@ -5,6 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:projector_grid/features/workspace/domain/projector_node.dart';
 import 'package:projector_grid/features/workspace/infrastructure/drivers/christie_driver.dart';
 
+import 'support/christie_http.dart';
+
 const node = ProjectorNode(
   id: 'light',
   name: 'Christie',
@@ -27,7 +29,7 @@ void main() {
       var red = 600;
       var ignoreWrite = false;
       final writes = <String>[];
-      server.listen((request) async {
+      server.serveChristie((request) async {
         final data = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
         final code = data['params'] is Map ? data['params']['code'] : null;
         Object? result = true;

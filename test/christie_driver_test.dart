@@ -8,6 +8,9 @@ import 'package:projector_grid/features/workspace/domain/projector_command.dart'
 import 'package:projector_grid/features/workspace/infrastructure/drivers/christie_driver.dart';
 import 'package:projector_grid/features/workspace/infrastructure/drivers/christie_telemetry.dart';
 
+import 'support/christie_http.dart';
+import 'support/christie_subscription.dart';
+
 void main() {
   test(
     'C4J receives fixed-length UTF-8 JSON instead of chunked bodies',
@@ -20,7 +23,7 @@ void main() {
         driver.dispose();
         await server.close(force: true);
       });
-      server.listen((request) async {
+      server.serveChristie((request) async {
         final bytes = await request.fold<List<int>>(
           [],
           (all, part) => all..addAll(part),
@@ -97,9 +100,11 @@ void main() {
       var shutter = 0;
       var reject = false;
       var queries = 0;
+      final subscription = ChristieSubscription();
       final writes = <int>[];
       server.listen((request) async {
         final data = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+        if (subscription.hold(data['method'])) return;
         Object? result = true;
         Map? error;
         switch (data['method']) {
@@ -108,6 +113,7 @@ void main() {
           case 'status:getGroups':
             result = [];
           case 'session:getNotifications':
+          case 'video:getInputInfo':
             result = [];
           case 'control:set':
             expect(data['params']['code'], 'SHU');
@@ -166,6 +172,9 @@ void main() {
         await driver.sendCommand(node, ProjectorCommand.shutterClose),
         true,
       );
+      expect(writes, [1, 0, 1]);
+      expect(queries, 3);
+      await subscription.ready;
       driver.dispose();
       expect(
         await driver.sendCommand(node, ProjectorCommand.shutterOpen),
@@ -232,7 +241,7 @@ void main() {
       });
       var logins = 0;
       var reads = 0;
-      server.listen((request) async {
+      server.serveChristie((request) async {
         final data = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
         Object? result = true;
         Map? error;
@@ -397,7 +406,7 @@ void main() {
       var configurationSubscribed = false;
       var reads = 0;
       var alarmActive = false;
-      server.listen((request) async {
+      server.serveChristie((request) async {
         final data = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
         final method = data['method'] as String;
         methods.add(method);

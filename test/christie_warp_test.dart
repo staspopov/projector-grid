@@ -7,6 +7,8 @@ import 'package:projector_grid/features/workspace/domain/christie_warp_map.dart'
 import 'package:projector_grid/features/workspace/domain/projector_node.dart';
 import 'package:projector_grid/features/workspace/infrastructure/drivers/christie_driver.dart';
 
+import 'support/christie_http.dart';
+
 Uint8List testMapBytes() {
   const first = 64;
   const second = first + 12 + 2160 * 1036;
@@ -91,7 +93,7 @@ void main() {
       var markOccupiedDuringUpload = false;
       var uploads = 0;
       final saves = <int>[];
-      server.listen((request) async {
+      server.serveChristie((request) async {
         if (request.uri.path == '/cgi-bin/upload') {
           uploads++;
           expect(request.uri.hasQuery, false);

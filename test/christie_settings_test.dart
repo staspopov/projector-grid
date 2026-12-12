@@ -1,13 +1,37 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:projector_grid/features/workspace/presentation/providers/workspace_provider.dart';
-
 import 'package:flutter_test/flutter_test.dart';
+import 'package:projector_grid/core/services/projector_probe_result.dart';
 import 'package:projector_grid/features/workspace/domain/christie_network.dart';
 import 'package:projector_grid/features/workspace/domain/projector_node.dart';
+import 'package:projector_grid/features/workspace/domain/projector_telemetry.dart';
 import 'package:projector_grid/features/workspace/infrastructure/drivers/christie_driver.dart';
+import 'package:projector_grid/features/workspace/infrastructure/drivers/projector_driver_registry.dart';
+import 'package:projector_grid/features/workspace/presentation/providers/workspace_provider.dart';
+
+import 'support/christie_subscription.dart';
+
+// Keep the real settings RPC on the loopback server. The address in its payload
+// is device data, so simulate the subsequent reconnect entirely in memory.
+class _NetworkChangeDriver extends ChristieDriver {
+  final probes = <String>[];
+  final refreshes = <String>[];
+
+  @override
+  Future<ProbeResult> probe(ProjectorNode node) async {
+    probes.add(node.ipAddress);
+    return ProbeResult.online;
+  }
+
+  @override
+  Future<ProjectorTelemetry> refreshTelemetry(ProjectorNode node) async {
+    refreshes.add(node.ipAddress);
+    return const ProjectorTelemetry(serialNumber: 'reconnected');
+  }
+}
 
 void main() {
   for (final outcome in ChristieSettingsResult.values) {
@@ -15,26 +39,50 @@ void main() {
       'Card follows new IP for $outcome without changing identity',
       () async {
         final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-        final container = ProviderContainer();
-        final subscription = container.listen(workspaceProvider, (_, _) {});
+        final driver = _NetworkChangeDriver();
+        final container = ProviderContainer(
+          overrides: [
+            workspaceProvider.overrideWith(
+              () => WorkspaceNotifier(
+                driverRegistry: ProjectorDriverRegistry(christieDriver: driver),
+              ),
+            ),
+          ],
+        );
+        final reconnected = Completer<void>();
+        final subscription = container.listen(workspaceProvider, (_, nodes) {
+          if (!reconnected.isCompleted &&
+              nodes.singleOrNull?.serialNumber == 'reconnected') {
+            reconnected.complete();
+          }
+        });
         addTearDown(() async {
           subscription.close();
           container.dispose();
           await server.close(force: true);
         });
+        const network = ChristieNetworkSettings(
+          '192.0.2.150',
+          '255.255.255.0',
+          '0.0.0.0',
+        );
         var writes = 0;
+        final session = ChristieSubscription();
         server.listen((request) async {
           final data =
               jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+          if (session.hold(data['method'])) return;
           Object? result = true;
           switch (data['method']) {
             case 'session:connect':
               result = '/cgi-bin/c4jweb?SessionId=card';
             case 'session:getNotifications':
+            case 'video:getInputInfo':
               result = [];
             case 'status:getGroups':
               result = [];
             case 'menu:get':
+              await session.ready;
               result = {
                 'items': [
                   {'code': 'MMC+NETA', 'access': 2, 'enabled': true},
@@ -42,6 +90,7 @@ void main() {
               };
             case 'network:setAddress':
               writes++;
+              expect(data['params'], network.toJson());
               if (outcome == ChristieSettingsResult.unknown) {
                 request.response.write('connection lost after applying IP');
                 await request.response.close();
@@ -66,23 +115,17 @@ void main() {
         );
         workspace.setNodes([target]);
         expect(
-          await workspace.applyChristieSettings(
-            target,
-            network: const ChristieNetworkSettings(
-              '192.168.0.150',
-              '255.255.255.0',
-              '0.0.0.0',
-            ),
-          ),
+          await workspace.applyChristieSettings(target, network: network),
           outcome,
         );
+        final changed = outcome != ChristieSettingsResult.rejected;
+        if (changed) await reconnected.future;
+        expect(driver.probes, [if (changed) network.ip]);
+        expect(driver.refreshes, [if (changed) network.ip]);
         final card = container.read(workspaceProvider).single;
-        expect(
-          card.ipAddress,
-          outcome == ChristieSettingsResult.rejected
-              ? target.ipAddress
-              : '192.168.0.150',
-        );
+        expect(card.ipAddress, changed ? network.ip : target.ipAddress);
+        if (changed) expect(card.connectionStatus, ConnectionStatus.connected);
+        expect(card.port, target.port);
         expect(card.id, target.id);
         expect(card.name, target.name);
         expect(card.x, target.x);
@@ -139,18 +182,22 @@ void main() {
       });
       var enabled = false;
       var fail = false;
+      var session = ChristieSubscription();
       final writes = <Map>[];
       server.listen((request) async {
         final data = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+        if (session.hold(data['method'])) return;
         Object? result = true;
         switch (data['method']) {
           case 'session:connect':
             result = '/cgi-bin/c4jweb?SessionId=settings';
           case 'session:getNotifications':
+          case 'video:getInputInfo':
             result = [];
           case 'status:getGroups':
             result = [];
           case 'menu:get':
+            await session.ready;
             result = {
               'items': [
                 {'code': 'MMC+FDEF', 'access': 2, 'enabled': enabled},
@@ -196,7 +243,8 @@ void main() {
         '255.255.255.0',
         '0.0.0.0',
       );
-      await Future<void>.delayed(const Duration(seconds: 6));
+      session = ChristieSubscription();
+      await session.ready;
       expect(
         await driver.changeNetwork(target, settings),
         ChristieSettingsResult.accepted,
@@ -204,7 +252,8 @@ void main() {
       expect(writes.last['method'], 'network:setAddress');
       expect(writes.last['params'], settings.toJson());
       fail = true;
-      await Future<void>.delayed(const Duration(seconds: 6));
+      session = ChristieSubscription();
+      await session.ready;
       expect(
         await driver.changeNetwork(target, settings),
         ChristieSettingsResult.unknown,

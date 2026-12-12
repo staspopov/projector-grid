@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:osc/osc.dart';
 import 'package:flutter/foundation.dart';
 
+import 'datagram_socket.dart';
+
 /// Maps OSC address command segments to Panasonic NTCONTROL protocol commands.
 const Map<String, String> _oscCommandMap = {
   // Power
@@ -185,7 +187,7 @@ class OscService {
       final bindAddress = networkDevice.isEmpty
           ? InternetAddress.anyIPv4
           : InternetAddress(networkDevice);
-      _socket = await RawDatagramSocket.bind(bindAddress, receivePort);
+      _socket = await bindDatagram(bindAddress, receivePort);
       _isActive = true;
 
       _socket!.listen((event) {

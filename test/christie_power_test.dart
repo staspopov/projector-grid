@@ -6,6 +6,8 @@ import 'package:projector_grid/features/workspace/domain/projector_command.dart'
 import 'package:projector_grid/features/workspace/domain/projector_node.dart';
 import 'package:projector_grid/features/workspace/infrastructure/drivers/christie_driver.dart';
 
+import 'support/christie_http.dart';
+
 const christie = ProjectorNode(
   id: 'c',
   name: 'Griffyn',
@@ -25,7 +27,7 @@ void main() {
       driver.dispose();
       await server.close(force: true);
     });
-    server.listen((request) async {
+    server.serveChristie((request) async {
       final data = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
       Object? result = true;
       Map? error;

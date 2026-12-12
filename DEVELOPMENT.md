@@ -136,6 +136,18 @@ dart format .
 flutter test
 ```
 
+Use in-memory drivers or loopback servers on ephemeral ports for network tests.
+Keep real project files and projector addresses out of fixtures that initiate
+connections. Mock follow-up probes when a test changes a device address.
+
+`test/flutter_test_config.dart` restricts Dart TCP and HTTP to numeric loopback
+addresses. A denied attempt fails teardown even if a driver catches the exception.
+Use `bindDatagram` from `lib/core/services/datagram_socket.dart` for all application
+UDP sockets, including OSC and multicast discovery. Tests simulate unavailable UDP
+before binding. Dart IOOverrides cannot intercept direct `RawDatagramSocket.bind`
+calls. This protection is local to the test isolate. Review raw sockets, native
+code, other isolates and subprocesses separately.
+
 ## Building for Release
 
 ```bash

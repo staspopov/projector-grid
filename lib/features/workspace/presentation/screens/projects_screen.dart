@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../../core/services/datagram_socket.dart';
 import '../providers/project_provider.dart';
 import '../widgets/shared_monitoring.dart';
 import '../widgets/top_menu_bar.dart';
@@ -44,11 +45,7 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
 
   Future<void> _listen() async {
     try {
-      final socket = await RawDatagramSocket.bind(
-        InternetAddress.anyIPv4,
-        discoveryPort,
-        reuseAddress: true,
-      );
+      final socket = await bindDatagram(InternetAddress.anyIPv4, discoveryPort);
       if (!mounted) {
         socket.close();
         return;

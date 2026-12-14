@@ -620,7 +620,9 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
         name: telemetry.modelName ?? current.name,
         serialNumber: telemetry.serialNumber,
         powerStatus: telemetry.powerStatus,
-        shutterStatus: telemetry.shutterStatus,
+        shutterStatus: telemetry.shutterKnown
+            ? telemetry.shutterStatus
+            : current.shutterStatus,
         input: telemetry.input,
         signal: telemetry.signal,
         activeLamps: telemetry.activeLamps,
@@ -1084,24 +1086,12 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
         .forNode(node)
         .queryLegacyCommand(node, command);
 
-    if (response != null &&
-        response != 'Timeout' &&
-        !response.contains('Error') &&
-        !response.contains('ERRA')) {
-      state = state.map((n) {
-        if (n.id == node.id) {
-          if (command == 'QSH') {
-            return n.copyWith(
-              shutterStatus: response == '1'
-                  ? ShutterStatus.closed
-                  : ShutterStatus.open,
-            );
-          }
-          // Add other specific telemetry command parses here if needed later
-        }
-        return n;
-      }).toList();
-    }
+    if (command != 'QSH' || (response != '0' && response != '1')) return;
+    final shutter = response == '1' ? ShutterStatus.closed : ShutterStatus.open;
+    state = [
+      for (final n in state)
+        if (n.id == node.id) n.copyWith(shutterStatus: shutter) else n,
+    ];
   }
 
   Future<void> sendCommandToGroup(String groupId, String cmd) =>

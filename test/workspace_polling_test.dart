@@ -77,6 +77,66 @@ void main() {
     },
   );
 
+  test('unknown full poll keeps a shutter changed during the read', () async {
+    final driver = _ShutterStub();
+    late ProviderContainer container;
+    final workspace = workspaceFor(
+      driver,
+      1,
+      onContainer: (value) => container = value,
+    );
+    ProjectorNode card() => container.read(workspaceProvider).single;
+
+    final pending = workspace.refreshAll();
+    await driver.started.future;
+    expect(card().shutterStatus, ShutterStatus.closed);
+    await workspace.sendCommandToAll('OSH:0');
+    expect(card().shutterStatus, ShutterStatus.open);
+    driver.release();
+    await pending;
+    expect(card().serialNumber, 'updated');
+    expect(card().shutterStatus, ShutterStatus.open);
+
+    driver.shutterKnown = true;
+    await workspace.refreshAll();
+    expect(card().shutterStatus, ShutterStatus.closed);
+  });
+
+  testWidgets('delayed QSH applies only 0 and 1', (tester) async {
+    final driver = _ShutterStub()..release();
+    late ProviderContainer container;
+    final workspace = workspaceFor(
+      driver,
+      1,
+      onContainer: (value) => container = value,
+    );
+    try {
+      for (final (reply, expected) in [
+        ('2', ShutterStatus.closed),
+        ('', ShutterStatus.closed),
+        ('00', ShutterStatus.closed),
+        ('0', ShutterStatus.open),
+        (null, ShutterStatus.open),
+        ('ERR3', ShutterStatus.open),
+        ('1', ShutterStatus.closed),
+      ]) {
+        driver.qsh = reply;
+        driver.queries.clear();
+        await workspace.sendCommandToAll('POF');
+        await tester.pump(const Duration(seconds: 5));
+        expect(driver.queries, ['QSH']);
+        expect(
+          container.read(workspaceProvider).single.shutterStatus,
+          expected,
+          reason: 'QSH reply: $reply',
+        );
+      }
+    } finally {
+      // Stop periodic polling before the fake clock checks pending timers.
+      container.dispose();
+    }
+  });
+
   test('Panasonic health polling logs signal loss and recovery', () async {
     final driver = _PanasonicStub()..release();
     late ProviderContainer container;
@@ -111,6 +171,34 @@ void main() {
       'Signal lost: HDMI 1 — NO SIGNAL',
     ]);
   });
+}
+
+class _ShutterStub extends _PanasonicStub {
+  final started = Completer<void>();
+  bool shutterKnown = false;
+  String? qsh;
+  final queries = <String>[];
+
+  @override
+  Future<ProjectorTelemetry> poll(ProjectorNode node) async {
+    if (!started.isCompleted) started.complete();
+    await _blocked.future;
+    return ProjectorTelemetry(
+      serialNumber: 'updated',
+      shutterKnown: shutterKnown,
+      shutterStatus: shutterKnown ? ShutterStatus.closed : node.shutterStatus,
+    );
+  }
+
+  @override
+  Future<bool> sendLegacyCommand(ProjectorNode node, String command) async =>
+      true;
+
+  @override
+  Future<String?> queryLegacyCommand(ProjectorNode node, String command) async {
+    queries.add(command);
+    return qsh;
+  }
 }
 
 class _PanasonicStub extends PanasonicDriver {

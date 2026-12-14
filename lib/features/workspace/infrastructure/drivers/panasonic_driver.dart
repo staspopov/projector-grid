@@ -34,7 +34,7 @@ class PanasonicDriver implements ProjectorDriver, FourLampCapableDriver {
       node.password,
     );
     if (telemetry == null) return null;
-    return _normalizeTelemetry(telemetry);
+    return _normalizeTelemetry(telemetry, node.shutterStatus);
   }
 
   Future<({PowerStatus? power, String errors, String input, String signal})>
@@ -147,8 +147,8 @@ class PanasonicDriver implements ProjectorDriver, FourLampCapableDriver {
     'DL1' => 'DIGITAL LINK',
     'DVI' => 'DVI-D',
     'DP1' => 'DISPLAY PORT',
-    null || '' || 'Timeout' => '-',
-    _ when input.startsWith('ER') => '-',
+    null => '-',
+    _ when PanasonicProtocolService.isFailureResponse(input) => '-',
     _ => input,
   };
 
@@ -159,19 +159,27 @@ class PanasonicDriver implements ProjectorDriver, FourLampCapableDriver {
         .trim();
     final status = signal.toUpperCase();
     if (status == 'ER401' || status == 'NO SIGNAL') return 'NO SIGNAL';
-    if (status.isEmpty || status == 'TIMEOUT' || status.startsWith('ER')) {
+    if (status == 'TIMEOUT' ||
+        PanasonicProtocolService.isFailureResponse(signal)) {
       return 'SIGNAL UNKNOWN';
     }
     return signal;
   }
 
-  ProjectorTelemetry _normalizeTelemetry(Map<String, dynamic> telemetry) {
-    final runtimeRaw = ((telemetry['runtime'] as String?) ?? '')
-        .replaceAll('RTMS1=', '')
-        .trim();
-    final runtime = runtimeRaw.isEmpty || runtimeRaw == 'ER401'
-        ? '-'
-        : '${runtimeRaw}H';
+  ProjectorTelemetry _normalizeTelemetry(
+    Map<String, dynamic> telemetry,
+    ShutterStatus previousShutter,
+  ) {
+    String? value(String key, [String? prefix]) {
+      var raw = (telemetry[key] as String? ?? '').trim();
+      if (prefix != null && raw.startsWith(prefix)) {
+        raw = raw.substring(prefix.length).trim();
+      }
+      return PanasonicProtocolService.isFailureResponse(raw) ? null : raw;
+    }
+
+    final runtimeRaw = value('runtime', 'RTMS1=');
+    final runtime = runtimeRaw == null ? '-' : '${runtimeRaw}H';
 
     String temperature(Object? raw) {
       if (raw is! String) return '-';
@@ -183,11 +191,9 @@ class PanasonicDriver implements ProjectorDriver, FourLampCapableDriver {
     final intake = temperature(telemetry['intakeTemp']);
     final exhaust = temperature(telemetry['exhaustTemp']);
 
-    final voltageRaw = ((telemetry['acVoltage'] as String?) ?? '')
-        .replaceAll('VMOI2=', '')
-        .trim();
+    final voltageRaw = value('acVoltage', 'VMOI2=') ?? '';
     var voltage = '-';
-    if (voltageRaw != 'ER401' && voltageRaw.length > 3) {
+    if (voltageRaw.length > 3) {
       voltage = '${voltageRaw.substring(3)}V';
     } else if (voltageRaw.length == 3) {
       voltage = '${voltageRaw}V';
@@ -198,13 +204,17 @@ class PanasonicDriver implements ProjectorDriver, FourLampCapableDriver {
         .trim();
     final errors = errorsRaw.isEmpty ? 'N/A' : errorsRaw;
 
+    final shutter = switch (telemetry['shutter']) {
+      '0' => ShutterStatus.open,
+      '1' => ShutterStatus.closed,
+      _ => null,
+    };
     return ProjectorTelemetry(
       modelName: telemetry['modelName'] as String?,
-      serialNumber: (telemetry['serialNumber'] as String?) ?? '-',
+      serialNumber: value('serialNumber') ?? '-',
       powerStatus: _parsePower(telemetry['power']) ?? PowerStatus.unknown,
-      shutterStatus: telemetry['shutter'] == '1'
-          ? ShutterStatus.closed
-          : ShutterStatus.open,
+      shutterStatus: shutter ?? previousShutter,
+      shutterKnown: shutter != null,
       input: _normalizeInput(telemetry['input'] as String?),
       signal: _normalizeSignal(telemetry['signal'] as String?),
       runtime: runtime,

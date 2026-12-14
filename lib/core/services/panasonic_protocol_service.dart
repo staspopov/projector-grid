@@ -206,8 +206,10 @@ class PanasonicProtocolService {
       if (greeting.startsWith('PJLINK 1')) {
         final parts = greeting.split(RegExp(r'\s+'));
         if (parts.length < 3) return 'N/A (PJLink bad greeting)';
-        final token = parts[2].trim();
-        final digest = md5.convert(utf8.encode(password + token)).toString();
+        final challenge = parts[2];
+        final digest = md5
+            .convert(utf8.encode(challenge + password))
+            .toString();
         command = '$digest$query\r';
       }
 
@@ -311,7 +313,7 @@ class PanasonicProtocolService {
         'LPM:0',
       );
       progress('Ответ LPM:0: $selected');
-      if (selected.startsWith('ER')) {
+      if (isErrorCode(selected)) {
         if (servicePassword.isEmpty) {
           throw StateError('Требуется сервисный пароль для режима QUAD');
         }
@@ -333,7 +335,7 @@ class PanasonicProtocolService {
           'LPM:0',
         );
         progress('Повторный ответ LPM:0: $retry');
-        if (retry.startsWith('ER')) {
+        if (isErrorCode(retry)) {
           retry = await _sendSingleCommand(ip, port, login, password, 'LPM:00');
           progress('Ответ резервной команды LPM:00: $retry');
         }
@@ -712,17 +714,10 @@ class PanasonicProtocolService {
       'QID',
       connectTimeout: connectTimeout,
     );
-    if (modelResponse == 'Timeout' ||
-        modelResponse.contains('Error') ||
-        modelResponse.isEmpty) {
-      return null;
-    }
     if (modelResponse == 'ERRA') {
       return {'ip': ip, 'name': ip, 'status': 'auth_error'};
     }
-    if (modelResponse.startsWith('ER')) {
-      return null;
-    }
+    if (isFailureResponse(modelResponse)) return null;
     return {
       'ip': ip,
       'name': modelResponse,
@@ -748,17 +743,8 @@ class PanasonicProtocolService {
       password,
       'QID',
     );
-    if (response == 'Timeout' ||
-        response.contains('Error') ||
-        response.isEmpty) {
-      return ProbeResult.offline;
-    }
-    if (response == 'ERRA') {
-      return ProbeResult.unauthorized;
-    }
-    if (response.startsWith('ER')) {
-      return ProbeResult.offline;
-    }
+    if (response == 'ERRA') return ProbeResult.unauthorized;
+    if (isFailureResponse(response)) return ProbeResult.offline;
     return isProtected ? ProbeResult.online : ProbeResult.unprotected;
   }
 
@@ -879,9 +865,7 @@ class PanasonicProtocolService {
       // Strip exactly 2 chars from the front rather than searching for '00',
       // which could match inside a model name and strip the wrong amount.
       final trimmed = response.trim();
-      final result = trimmed.startsWith('00') && trimmed.length > 2
-          ? trimmed.substring(2)
-          : trimmed;
+      final result = trimmed.startsWith('00') ? trimmed.substring(2) : trimmed;
 
       return (result, isProtected);
     } catch (e) {
@@ -892,6 +876,21 @@ class PanasonicProtocolService {
     }
   }
 
+  // Match the entire NTCONTROL reply. ERWI0=... and ERRS2=... carry data.
+  static final _errorCode = RegExp(r'^ER(?:R[0-9A-Z]|\d+)$');
+
+  static bool isErrorCode(String response) => _errorCode.hasMatch(response);
+
+  static bool _isTransportFailure(String response) =>
+      response.isEmpty ||
+      response == 'Timeout' ||
+      response.startsWith('Error:');
+
+  /// Command callers reject both failures. Telemetry can first interpret a
+  /// specific projector code, such as ER401 on a signal query.
+  static bool isFailureResponse(String response) =>
+      _isTransportFailure(response) || isErrorCode(response);
+
   /// Sends an action command to the projector without expecting complex telemetry back.
   Future<bool> sendCommand(
     String ip,
@@ -901,10 +900,7 @@ class PanasonicProtocolService {
     String cmd,
   ) async {
     final response = await _sendSingleCommand(ip, port, login, password, cmd);
-    if (response == 'Timeout' || response.startsWith('ER')) {
-      return false;
-    }
-    return true;
+    return !isFailureResponse(response);
   }
 
   /// Sends a specific command and returns its raw string response.
@@ -916,10 +912,7 @@ class PanasonicProtocolService {
     String cmd,
   ) async {
     final response = await _sendSingleCommand(ip, port, login, password, cmd);
-    if (response == 'Timeout' || response.startsWith('ER')) {
-      return null;
-    }
-    return response;
+    return isFailureResponse(response) ? null : response;
   }
 
   Future<String> querySignal(
@@ -943,11 +936,7 @@ class PanasonicProtocolService {
       password,
       'QID',
     );
-    if (modelResponse == 'Timeout' ||
-        modelResponse.contains('Error') ||
-        modelResponse.contains('ERRA')) {
-      return null;
-    }
+    if (isFailureResponse(modelResponse)) return null;
 
     final Map<String, dynamic> telemetry = {};
     telemetry['modelName'] = modelResponse;

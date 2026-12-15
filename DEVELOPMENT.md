@@ -175,7 +175,9 @@ code, other isolates and subprocesses separately.
 
 ## Windows Beta
 
-1. Set the Actions variable `RELEASE_REPOSITORY` to `bvs0tkin/dl-grid-releases`.
+1. Set the Actions variable `RELEASE_REPOSITORY` to exactly one destination:
+   `staspopov/projector-grid-releases` (primary) or `bvs0tkin/dl-grid-releases`
+   (testing). There is no default. Check the destination in the dry run summary.
    Review Unreleased and run **Publish Beta** on **main** with a base version
    such as `1.4.5` and an optional public comment.
 2. Keep dry run enabled first. Anonymous reads require a public destination
@@ -183,7 +185,8 @@ code, other isolates and subprocesses separately.
    with the installer, beta-notes.md and SHA256SUMS.txt. Check the digest
    against the job summary. Dry runs reserve no tag and can repeat a number.
 3. Before publishing, initialize the destination with a README and configure
-   `RELEASE_TOKEN` with Contents read/write on that repository only. Restrict
+   `RELEASE_TOKEN` with Contents read/write on the selected repository. Changing
+   the variable does not change the token’s permissions. Restrict
    access to trusted maintainers. Run again with dry run off. The highest
    matching tag plus one gives N (1–65535), also the Windows build number.
    A matching Stable tag blocks publication.

@@ -8,7 +8,17 @@ import re
 import shutil
 import sys
 
-TARGET = "bvs0tkin/dl-grid-releases"
+APPROVED_REPOSITORIES = (
+    "staspopov/projector-grid-releases",
+    "bvs0tkin/dl-grid-releases",
+)
+
+
+def release_repository():
+    target = os.environ.get("RELEASE_REPOSITORY")
+    if target not in APPROVED_REPOSITORIES:
+        raise ValueError("Set RELEASE_REPOSITORY to an approved repository")
+    return target
 
 
 def highest_beta(version, tags):
@@ -36,6 +46,7 @@ def next_beta(version, tags):
 
 def api(path, method="GET", data=None):
     # Fixed hosts, no redirects. Never forward credentials to a release URL.
+    target = release_repository()
     upload = isinstance(data, bytes)
     host = "uploads.github.com" if upload else "api.github.com"
     headers = {"User-Agent": "ProjectorGrid-Beta",
@@ -47,7 +58,7 @@ def api(path, method="GET", data=None):
     conn = http.client.HTTPSConnection(host, timeout=120)
     try:
         body = json.dumps(data).encode() if data is not None and not upload else data
-        conn.request(method, f"/repos/{TARGET}{path}", body, headers)
+        conn.request(method, f"/repos/{target}{path}", body, headers)
         response = conn.getresponse()
         if response.status not in (200, 201):
             hint = " (check permissions or API rate limit)" if response.status in (403, 429) else ""
@@ -121,19 +132,21 @@ def stage_artifact(installer, temp, expected, sha, summary):
     (folder / "SHA256SUMS.txt").write_text(
         f"{digest}  {copy.name}\n", encoding="utf-8", newline="\n")
     with summary.open("a", encoding="utf-8") as output:
-        print(f"### Dry run: {copy.name}\n\nSource: {sha}\n\nSHA-256: {digest}", file=output)
+        print(f"### Dry run: {copy.name}\n\nRepository: {release_repository()}\n\nSource: {sha}\n\nSHA-256: {digest}", file=output)
 
 
 def main():
     env = os.environ
-    if env.get("RELEASE_REPOSITORY") != TARGET or env.get("GITHUB_REF") != "refs/heads/main":
-        raise ValueError("Expected main and the approved release repository")
+    target = release_repository()
+    if env.get("GITHUB_REF") != "refs/heads/main":
+        raise ValueError("Expected main")
     dry = env.get("DRY_RUN") != "false"
     if not dry and not env.get("RELEASE_TOKEN", "").strip():
         raise ValueError("Missing RELEASE_TOKEN")
     version = env["VERSION"]
     mode = sys.argv[1]
     if mode == "plan":
+        print(f"Release repository: {target}")
         if not api("/branches?per_page=1"):
             if not dry:
                 raise ValueError("Initialize the release repository with a README first")

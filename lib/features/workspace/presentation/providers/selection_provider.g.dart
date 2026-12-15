@@ -59,7 +59,7 @@ final class SelectionNotifierProvider
   }
 }
 
-String _$selectionNotifierHash() => r'12264568227cfb502ad23877344f1567a3311f41';
+String _$selectionNotifierHash() => r'65aba8c1b9c6fbae7b8c4fbecf3a53da093a57da';
 
 /// Holds the set of currently-selected projector node IDs.
 ///

@@ -42,7 +42,7 @@ final class CustomCommandsNotifierProvider
 }
 
 String _$customCommandsNotifierHash() =>
-    r'0a0caca4cae7634d93255bf67e5e4d296c873628';
+    r'e2eda582af9c2175cbd094f73ce475713ad7c913';
 
 abstract class _$CustomCommandsNotifier extends $Notifier<List<CustomCommand>> {
   List<CustomCommand> build();

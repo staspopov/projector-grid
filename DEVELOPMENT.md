@@ -4,7 +4,7 @@ This document covers how to set up the development environment, understand the c
 
 ## Prerequisites
 
-- [Flutter SDK](https://docs.flutter.dev/get-started/install) - stable channel (requires Dart SDK `^3.11.1`, bundled with Flutter)
+- [Flutter SDK](https://docs.flutter.dev/get-started/install) - stable channel (requires Dart SDK `^3.13.0`, bundled with Flutter)
 - A desktop target: Windows or macOS
 
 Verify your setup:
@@ -17,14 +17,14 @@ flutter doctor
 
 ```bash
 # Clone the repository
-git clone https://github.com/zap-syr/projector-grid.git
+git clone https://github.com/staspopov/projector-grid.git
 cd projector-grid
 
 # Install dependencies
-flutter pub get
+flutter pub get --enforce-lockfile
 
 # Run code generation (required on first clone)
-dart run build_runner build --delete-conflicting-outputs
+dart run build_runner build
 
 # Run the app in debug mode
 flutter run -d windows   # or macos
@@ -80,7 +80,7 @@ Key providers:
 `ProjectorNode`, `ProjectorGroup`, and `ScheduledTask` are Freezed immutable classes. When adding fields to any of them:
 
 1. Edit the `.dart` source file.
-2. Regenerate with `dart run build_runner build --delete-conflicting-outputs`.
+2. Regenerate with `dart run build_runner build`.
 3. Never touch the generated `.freezed.dart` files.
 
 `CustomCommand` and `LogEvent` are plain Dart classes (no Freezed, no codegen). `CustomCommand` has manual `toJson`/`fromJson`. Extend either directly without running code generation.
@@ -100,27 +100,52 @@ Project state is saved as JSON in the platform config directory:
 
 ## Development Workflow
 
+### Windows x64 validation
+
+CI runs on pull requests targeting `main` and pushes to `main`. Use Flutter 3.47.9 stable
+(Dart 3.13.7) and a fresh checkout as shown above. The repository enforces LF for
+Dart files because Riverpod hashes can depend on multiline string contents.
+Existing checkouts may still use CRLF. Check with `git ls-files --eol '*.dart'`
+and use a fresh clone if you see `w/crlf`. Run these steps in PowerShell,
+stopping at the first failure:
+
+```powershell
+flutter --version
+flutter pub get --enforce-lockfile
+dart run build_runner build
+git diff --exit-code HEAD -- pubspec.lock '*.g.dart' '*.freezed.dart'
+git ls-files --others --exclude-standard -- '*.g.dart' '*.freezed.dart' # must print nothing
+flutter analyze --no-pub --no-fatal-warnings --no-fatal-infos
+flutter test --no-pub
+flutter build windows --release --no-pub
+(Get-Item build/windows/x64/runner/Release/projector_grid.exe).Length # must be positive
+git diff --exit-code HEAD -- pubspec.lock
+```
+
 ### Code Generation
 
 Riverpod and Freezed both require code generation. Run this after any change to files that contain `@riverpod` or `@freezed` annotations:
 
 ```bash
-dart run build_runner build --delete-conflicting-outputs
+dart run build_runner build
 ```
 
 During active development, use watch mode to regenerate automatically:
 
 ```bash
-dart run build_runner watch --delete-conflicting-outputs
+dart run build_runner watch
 ```
 
 ### Linting and Analysis
 
-The project uses `flutter_lints`. Run the analyzer before committing:
+The project uses `flutter_lints`. After resolving dependencies, run the same analysis as CI:
 
 ```bash
-flutter analyze
+flutter analyze --no-pub --no-fatal-warnings --no-fatal-infos
 ```
+
+Analyzer errors and tool failures block CI. All warnings and infos, including new ones,
+remain visible and non-blocking until a separate cleanup enables stricter checks.
 
 ### Formatting
 
@@ -155,7 +180,9 @@ flutter build windows --release
 flutter build macos --release
 ```
 
-Releases are automated via GitHub Actions (`.github/workflows/release.yml`). Pushing a tag in `v*.*.*` format triggers a build for Windows and macOS, creates a GitHub Release with the installer and DMG attached, then a final job updates README.md's download links to point at that tag's exact versioned filenames and pushes the change back to `main`.
+CI only verifies compilation. It does not package or publish releases. The old tag
+workflow is archived at `docs/legacy/release.yml.disabled`. Older commits can still
+contain the active publishing workflow. Avoid tagging those commits.
 
 ## Contributing
 
@@ -167,7 +194,7 @@ Before opening a pull request, please open an issue first to discuss the change.
 
 For new PRs, please go through the following checklist:
 
-- [ ] `flutter analyze` reports no issues.
+- [ ] Run Windows validation and review analyzer warnings and infos.
 - [ ] `dart format .` has been run and all changed files are formatted.
 - [ ] The branch is clean: commits are logically separated and have descriptive messages.
 - [ ] The PR body describes what changed and why.

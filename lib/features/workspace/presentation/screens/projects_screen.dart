@@ -189,14 +189,7 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
                       ),
                       onTap: _opening
                           ? null
-                          : () => _open(() async {
-                              await controller.openProject(path);
-                              return mounted &&
-                                  ref
-                                          .read(projectStateProvider)
-                                          .currentFilePath ==
-                                      path;
-                            }),
+                          : () => _open(() => controller.openProject(path)),
                     ),
                 ]);
                 final lan = _panel('Available on LAN', Icons.lan_outlined, [

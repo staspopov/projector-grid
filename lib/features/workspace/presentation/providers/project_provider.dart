@@ -17,25 +17,30 @@ part 'project_provider.g.dart';
 class ProjectState {
   final String? currentFilePath;
   final bool isDirty;
+  // A successful reopen of the same path also needs a fresh canvas.
+  final int sessionId;
+  final String? openError;
   final List<String> recentProjects;
 
   const ProjectState({
     this.currentFilePath,
     this.isDirty = false,
+    this.sessionId = 0,
+    this.openError,
     this.recentProjects = const [],
   });
 
   ProjectState copyWith({
     String? currentFilePath,
-    bool clearCurrentFilePath = false,
     bool? isDirty,
+    String? openError,
     List<String>? recentProjects,
   }) {
     return ProjectState(
-      currentFilePath: clearCurrentFilePath
-          ? null
-          : (currentFilePath ?? this.currentFilePath),
+      currentFilePath: currentFilePath ?? this.currentFilePath,
       isDirty: isDirty ?? this.isDirty,
+      sessionId: sessionId,
+      openError: openError,
       recentProjects: recentProjects ?? this.recentProjects,
     );
   }
@@ -128,67 +133,97 @@ class ProjectStateNotifier extends _$ProjectStateNotifier {
 
   // ── Project operations ────────────────────────────────────────────────────
 
-  void newProject() {
+  void newProject() => _installProject(nodes: [], groups: [], tasks: []);
+
+  void _installProject({
+    String? path,
+    required List<ProjectorNode> nodes,
+    required List<ProjectorGroup> groups,
+    required List<ScheduledTask> tasks,
+  }) {
+    final workspace = ref.read(workspaceProvider.notifier);
+    final previous = _suppressDirty;
     _suppressDirty = true;
-    final wsNotifier = ref.read(workspaceProvider.notifier);
-    wsNotifier.setNodes([]);
-    wsNotifier.setGroups([]);
-    ref.read(scheduledTasksProvider.notifier).loadTasks([]);
-    _suppressDirty = false;
-    state = state.copyWith(clearCurrentFilePath: true, isDirty: false);
+    try {
+      workspace.replaceProject(nodes, groups);
+      ref.read(scheduledTasksProvider.notifier).loadTasks(tasks);
+    } finally {
+      _suppressDirty = previous;
+    }
+    state = ProjectState(
+      currentFilePath: path,
+      sessionId: state.sessionId + 1,
+      recentProjects: path == null
+          ? state.recentProjects
+          : _addToRecent(path, state.recentProjects),
+    );
   }
 
-  Future<void> openProject(String path) async {
-    try {
-      final file = File(path);
-      if (!await file.exists()) {
-        state = state.copyWith(
-          recentProjects: _removeFromRecent(path, state.recentProjects),
+  bool _openFailed(String reason, {String? missingPath}) {
+    final message = 'Failed to open project: $reason';
+    state = state.copyWith(
+      openError: message,
+      recentProjects: missingPath == null
+          ? null
+          : _removeFromRecent(missingPath, state.recentProjects),
+    );
+    if (missingPath != null) _saveRecentProjects(state.recentProjects);
+    ref
+        .read(eventLogProvider.notifier)
+        .log(
+          LogEvent(
+            severity: LogSeverity.error,
+            type: LogEventType.command,
+            message: message,
+          ),
         );
-        _saveRecentProjects(state.recentProjects);
-        return;
-      }
+    return false;
+  }
 
+  Future<bool> openProject(String path) async {
+    final List<ProjectorNode> nodes;
+    final List<ProjectorGroup> groups;
+    final List<ScheduledTask> tasks;
+    var section = 'JSON';
+    try {
       final json =
-          jsonDecode(await file.readAsString()) as Map<String, dynamic>;
-      final nodes = _deserializeNodes(json);
-      final groups = _deserializeGroups(json);
-
-      _suppressDirty = true;
-      final wsNotifier = ref.read(workspaceProvider.notifier);
-      wsNotifier.setNodes(nodes);
-      wsNotifier.setGroups(groups);
-      wsNotifier.refreshAll();
-      ref
-          .read(scheduledTasksProvider.notifier)
-          .loadTasks(_deserializeTasks(json));
-      _suppressDirty = false;
-
-      final updated = _addToRecent(path, state.recentProjects);
-      state = state.copyWith(
-        currentFilePath: path,
-        isDirty: false,
-        recentProjects: updated,
-      );
-      _saveRecentProjects(updated);
-    } catch (e) {
-      ref
-          .read(eventLogProvider.notifier)
-          .log(
-            LogEvent(
-              severity: LogSeverity.error,
-              type: LogEventType.command,
-              message: 'Failed to open project: $e',
-            ),
-          );
+          jsonDecode(await File(path).readAsString()) as Map<String, dynamic>;
+      final version = json['version'];
+      if (json.containsKey('version') &&
+          (version is! int || version < 1 || version > 3)) {
+        return _openFailed('Unsupported project version. Expected 1, 2 or 3.');
+      }
+      section = 'projector list';
+      nodes = _deserializeNodes(json);
+      // The canvas keys cards by ID and the workspace uses it for edits.
+      if (nodes.map((node) => node.id).toSet().length != nodes.length) {
+        return _openFailed('Duplicate projector ID.');
+      }
+      section = 'groups';
+      groups = _deserializeGroups(json);
+      section = 'scheduled tasks';
+      tasks = _deserializeTasks(json);
+    } on PathNotFoundException {
+      return _openFailed('File not found.', missingPath: path);
+    } on FileSystemException {
+      return _openFailed('Cannot read the project file.');
+    } on FormatException {
+      // Decoder exceptions can include file contents and credentials.
+      return _openFailed('Invalid $section.');
+    } on TypeError {
+      return _openFailed('Invalid $section.');
     }
+
+    _installProject(path: path, nodes: nodes, groups: groups, tasks: tasks);
+    _saveRecentProjects(state.recentProjects);
+    ref.read(workspaceProvider.notifier).refreshAll();
+    return true;
   }
 
   Future<bool> pickAndOpenProject() async {
     final path = await showProjectOpenDialog();
     if (path == null) return false;
-    await openProject(path);
-    return state.currentFilePath == path;
+    return openProject(path);
   }
 
   /// Saves to current file if it exists, otherwise triggers saveProjectAs.
@@ -362,16 +397,19 @@ if (\$r -eq 'OK') { Write-Output \$dialog.FileName }
     }
     return nodes.map((n) {
       final nodeJson = n as Map<String, dynamic>;
+      final x = (nodeJson['x'] as num).toDouble();
+      final y = (nodeJson['y'] as num).toDouble();
+      if (!x.isFinite || !y.isFinite) throw const FormatException();
       return ProjectorNode(
         id: nodeJson['id'] as String,
         name: nodeJson['name'] as String,
         ipAddress: nodeJson['ipAddress'] as String,
-        brand: _projectorBrandFromJson(nodeJson['brand']),
+        brand: _projectorBrandFromJson(nodeJson['brand'] as String?),
         port: (nodeJson['port'] as int).clamp(1, 65535),
         login: nodeJson['login'] as String,
         password: nodeJson['password'] as String,
-        x: (nodeJson['x'] as num).toDouble(),
-        y: (nodeJson['y'] as num).toDouble(),
+        x: x,
+        y: y,
         groupId: nodeJson['groupId'] as String?,
       );
     }).toList();
@@ -387,6 +425,7 @@ if (\$r -eq 'OK') { Write-Output \$dialog.FileName }
     final groups = json['groups'] as List<dynamic>?;
     if (groups == null) return [];
     return groups
+        .cast<Map<String, dynamic>>()
         .map(
           (g) => ProjectorGroup(
             id: g['id'] as String,
@@ -406,33 +445,40 @@ if (\$r -eq 'OK') { Write-Output \$dialog.FileName }
         .toList();
   }
 
-  static ScheduledTask _scheduledTaskFromJson(Map<String, dynamic> j) =>
-      ScheduledTask(
-        id: j['id'] as String,
-        name: j['name'] as String,
-        command: j['command'] as String,
-        commandLabel: j['commandLabel'] as String,
-        target: ScheduleTarget.values.firstWhere(
-          (e) => e.name == j['target'],
-          orElse: () => ScheduleTarget.all,
-        ),
-        targetGroupId: j['targetGroupId'] as String?,
-        scheduleType: ScheduleType.values.firstWhere(
-          (e) => e.name == j['scheduleType'],
-          orElse: () => ScheduleType.daily,
-        ),
-        oneTimeAt: j['oneTimeAt'] != null
-            ? DateTime.tryParse(j['oneTimeAt'] as String)
-            : null,
-        timeOfDay: j['timeOfDay'] as String?,
-        weekdays: (j['weekdays'] as List<dynamic>?)
-            ?.map((e) => e as int)
-            .toList(),
-        enabled: j['enabled'] as bool? ?? true,
-        lastRunAt: j['lastRunAt'] != null
-            ? DateTime.tryParse(j['lastRunAt'] as String)
-            : null,
-      );
+  static ScheduledTask _scheduledTaskFromJson(Map<String, dynamic> j) {
+    final time = j['timeOfDay'] as String?;
+    if (time != null && !RegExp(r'^([01]?\d|2[0-3]):[0-5]\d$').hasMatch(time)) {
+      throw const FormatException();
+    }
+    final weekdays = (j['weekdays'] as List<dynamic>?)?.cast<int>().toList();
+    if (weekdays != null && weekdays.any((day) => day < 1 || day > 7)) {
+      throw const FormatException();
+    }
+    return ScheduledTask(
+      id: j['id'] as String,
+      name: j['name'] as String,
+      command: j['command'] as String,
+      commandLabel: j['commandLabel'] as String,
+      target: ScheduleTarget.values.firstWhere(
+        (e) => e.name == (j['target'] ?? 'all'),
+        orElse: () => throw const FormatException(),
+      ),
+      targetGroupId: j['targetGroupId'] as String?,
+      scheduleType: ScheduleType.values.firstWhere(
+        (e) => e.name == (j['scheduleType'] ?? 'daily'),
+        orElse: () => throw const FormatException(),
+      ),
+      oneTimeAt: j['oneTimeAt'] != null
+          ? DateTime.parse(j['oneTimeAt'] as String)
+          : null,
+      timeOfDay: time,
+      weekdays: weekdays,
+      enabled: j['enabled'] as bool? ?? true,
+      lastRunAt: j['lastRunAt'] != null
+          ? DateTime.parse(j['lastRunAt'] as String)
+          : null,
+    );
+  }
 
   static Map<String, dynamic> _scheduledTaskToJson(ScheduledTask t) => {
     'id': t.id,

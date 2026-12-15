@@ -471,6 +471,15 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
     return _pollAllProjectors();
   }
 
+  void replaceProject(List<ProjectorNode> nodes, List<ProjectorGroup> groups) {
+    _undoStack.clear();
+    _redoStack.clear();
+    endMove();
+    endMarqueeSelection();
+    setGroups(groups);
+    setNodes(nodes);
+  }
+
   void setNodes(List<ProjectorNode> nodes) {
     state = List<ProjectorNode>.from(nodes);
     _driverRegistry.retainNodes(state);

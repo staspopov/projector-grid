@@ -106,6 +106,9 @@ class _WorkspaceBodyState extends ConsumerState<_WorkspaceBody> {
     final isMonitoringView = ref.watch(
       appSettingsProvider.select((s) => s.isMonitoringView),
     );
+    final sessionId = ref.watch(
+      projectStateProvider.select((s) => s.sessionId),
+    );
     final showLogs = ref.watch(appSettingsProvider.select((s) => s.showLogs));
 
     ref.listen(
@@ -134,10 +137,12 @@ class _WorkspaceBodyState extends ConsumerState<_WorkspaceBody> {
                 children: [
                   FocusScope(
                     node: _controlsScopeNode,
-                    child: const Row(
+                    child: Row(
                       children: [
-                        Expanded(child: ProjectorWorkspace()),
-                        ControlBar(),
+                        Expanded(
+                          child: ProjectorWorkspace(key: ValueKey(sessionId)),
+                        ),
+                        const ControlBar(),
                       ],
                     ),
                   ),
@@ -233,7 +238,18 @@ class _MainWorkspaceScreenState extends ConsumerState<MainWorkspaceScreen>
 
   @override
   Widget build(BuildContext context) {
-    ref.listen(projectStateProvider, (_, next) => _updateWindowTitle(next));
+    ref.listen(projectStateProvider, (previous, next) {
+      _updateWindowTitle(next);
+      if (previous?.openError != null &&
+          previous?.sessionId != next.sessionId) {
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      }
+      if (next.openError case final message?) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(content: Text(message)));
+      }
+    });
 
     final projectNotifier = ref.read(projectStateProvider.notifier);
     final workspaceNotifier = ref.read(workspaceProvider.notifier);

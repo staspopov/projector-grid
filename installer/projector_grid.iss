@@ -1,4 +1,8 @@
+#ifdef Beta
+#define AppName "Projector Grid Beta"
+#else
 #define AppName "Projector Grid"
+#endif
 #define AppExeName "projector_grid.exe"
 #define AppPublisher "Aleksei Vlasov"
 #ifndef BundleDir
@@ -6,6 +10,9 @@
 #endif
 
 [Setup]
+#ifdef Beta
+AppId={{AB759A10-02DD-4BB9-A407-ABF590727990}
+#endif
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher={#AppPublisher}
@@ -21,7 +28,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
 SetupIconFile=windows\runner\resources\app_icon.ico
 UninstallDisplayIcon={app}\{#AppExeName}
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#NumericVersion}
 SourceDir=..\
 
 [Languages]

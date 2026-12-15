@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:package_info_plus/package_info_plus.dart';
 
+import 'release_channel.dart';
+
 class WindowsUpdate {
   const WindowsUpdate(this.version, this.download);
 
@@ -25,7 +27,7 @@ class WindowsUpdates {
     String.fromEnvironment('PROJECTOR_GRID_UPDATE_REPOSITORY'),
   );
   final String repository;
-  bool get enabled => repository.isNotEmpty;
+  bool get enabled => !isBeta && repository.isNotEmpty;
   static final _version = RegExp(r'^v?(\d+)\.(\d+)\.(\d+)$');
 
   Future<WindowsUpdate?> check() async {

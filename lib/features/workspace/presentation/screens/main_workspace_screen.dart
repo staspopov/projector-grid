@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:window_manager/window_manager.dart';
 
+import '../../../../core/services/release_channel.dart';
 import '../providers/app_settings_provider.dart';
 import '../providers/project_provider.dart';
 import '../providers/workspace_provider.dart';
@@ -203,18 +204,16 @@ class _MainWorkspaceScreenState extends ConsumerState<MainWorkspaceScreen>
     }
   }
 
-  static const _appName = 'Projector Grid';
-
   void _updateWindowTitle(ProjectState projectState) {
     final String title;
     if (projectState.currentFilePath == null && !projectState.isDirty) {
-      title = _appName;
+      title = appTitle;
     } else {
       final fileName = projectState.currentFilePath != null
           ? projectFileName(projectState.currentFilePath!)
           : 'New Project';
       final dirtyMark = projectState.isDirty ? '● ' : '';
-      title = '$_appName - $fileName $dirtyMark';
+      title = '$appTitle - $fileName $dirtyMark';
     }
     windowManager.setTitle(title);
   }

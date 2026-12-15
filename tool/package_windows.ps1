@@ -6,6 +6,9 @@ param(
   [Parameter(Mandatory)]
   [string]$Compiler,
 
+  [ValidateRange(1, 65535)]
+  [int]$BetaNumber,
+
   [string]$BundleDir
 )
 
@@ -16,9 +19,39 @@ if (-not $BundleDir) {
 }
 $BundleDir = (Resolve-Path -LiteralPath $BundleDir).Path
 $runner = Join-Path $BundleDir 'projector_grid.exe'
-$builtVersion = (Get-Item -LiteralPath $runner).VersionInfo.ProductVersion
-if (($builtVersion -split '\+', 2)[0] -ne $Version) {
+$info = (Get-Item -LiteralPath $runner).VersionInfo
+$builtVersion = $info.ProductVersion
+$label = $Version
+$numeric = $info.FileVersionRaw.ToString()
+$defines = @("/DNumericVersion=$numeric")
+if ($BetaNumber) {
+  if ($numeric -ne "$Version.$BetaNumber") { throw "Expected EXE $Version.$BetaNumber, got $numeric" }
+  $defines += '/DBeta'
+  $label = "$Version-beta.$BetaNumber"
+} elseif (($builtVersion -split '\+', 2)[0] -ne $Version) {
   throw "Build version $builtVersion does not match installer version $Version."
+}
+
+# The GUI runner has no guaranteed stdout. Ask the Dart entrypoint for its
+# compiled channel using a fresh response file, before starting Inno Setup.
+$nonce = [guid]::NewGuid().ToString('N')
+$result = Join-Path ([IO.Path]::GetTempPath()) "projector-grid-$nonce.txt"
+$expected = if ($BetaNumber) { "Beta:$label" } else { 'Stable' }
+$process = Start-Process -FilePath $runner -ArgumentList '--verify-channel', $nonce -WindowStyle Hidden -PassThru
+try {
+  if (!$process.WaitForExit(30000)) {
+    $process.Kill()
+    throw 'Channel verification timed out'
+  }
+  if ($process.ExitCode -ne 0 -or !(Test-Path -LiteralPath $result -PathType Leaf)) {
+    throw "No channel response (exit $($process.ExitCode))"
+  }
+  $channel = [IO.File]::ReadAllText($result)
+  if ($channel -cne $expected) { throw "Channel mismatch: expected $expected, got $channel" }
+  Write-Host "Verified $channel ($numeric)"
+} finally {
+  $process.Dispose()
+  Remove-Item -LiteralPath $result -ErrorAction SilentlyContinue
 }
 
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
@@ -39,8 +72,9 @@ if (-not $runtime) {
 }
 
 $script = Join-Path $root 'installer/projector_grid.iss'
-& $Compiler "/DAppVersion=$Version" "/DBundleDir=$BundleDir" "/DVcRuntime=$($runtime.FullName)" $script
+& $Compiler @defines "/DAppVersion=$label" "/DBundleDir=$BundleDir" "/DVcRuntime=$($runtime.FullName)" $script
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-$installer = Join-Path $root "installer/output/ProjectorGrid_Setup_$Version.exe"
+$installer = Join-Path $root "installer/output/ProjectorGrid_Setup_$label.exe"
+if ((Get-Item -LiteralPath $installer).Length -eq 0) { throw 'Empty installer' }
 Get-FileHash -LiteralPath $installer

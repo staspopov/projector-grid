@@ -173,6 +173,44 @@ before binding. Dart IOOverrides cannot intercept direct `RawDatagramSocket.bind
 calls. This protection is local to the test isolate. Review raw sockets, native
 code, other isolates and subprocesses separately.
 
+## Windows Beta
+
+1. Set the Actions variable `RELEASE_REPOSITORY` to `bvs0tkin/dl-grid-releases`.
+   Review Unreleased and run **Publish Beta** on **main** with a base version
+   such as `1.4.5` and an optional public comment.
+2. Keep dry run enabled first. Anonymous reads require a public destination
+   but no token or initial commit. Download the seven-day Actions artifact
+   with the installer, beta-notes.md and SHA256SUMS.txt. Check the digest
+   against the job summary. Dry runs reserve no tag and can repeat a number.
+3. Before publishing, initialize the destination with a README and configure
+   `RELEASE_TOKEN` with Contents read/write on that repository only. Restrict
+   access to trusted maintainers. Run again with dry run off. The highest
+   matching tag plus one gives N (1–65535), also the Windows build number.
+   A matching Stable tag blocks publication.
+   The source SHA identifies the checkout. The tag points to the destination
+   default branch commit. Only the installer is uploaded.
+4. Verify the prerelease flag, unchanged Latest, release notes, SHA and single
+   `ProjectorGrid_Setup_1.4.5-beta.N.exe` asset. Compare its SHA-256 with the
+   packaging log. A failed upload may leave a reserved tag and private draft.
+   Inspect these manually. A retry uses a new number without replacing assets.
+
+For local checks run `python -B -m unittest discover -s tool -p test_publish_beta.py`
+and the Windows validation steps above. For example, after resolving dependencies:
+
+```powershell
+flutter build windows --release --no-pub --build-name=1.4.5 --build-number=1 --dart-define=PROJECTOR_GRID_BETA=1.4.5-beta.1
+./tool/package_windows.ps1 -Version 1.4.5 -BetaNumber 1 -Compiler $compiler
+```
+
+Set `$compiler` to Inno Setup 6 ISCC.exe. Before packaging, the EXE reports
+its compiled channel and exact Beta label via a temporary file within 30 seconds.
+The probe exits before loading preferences or showing the workspace.
+ Beta updates are manual. In an isolated
+Windows VM install Stable, Beta 1 and Beta 2 in order. Check two uninstall entries,
+shortcuts, independent window geometry and recent project lists, and preservation
+of Beta preferences across upgrades. Open copies of projects only. Remove Beta
+and confirm Stable is intact. Never rename a Beta installer to ship Stable.
+
 ## Building for Release
 
 ```bash

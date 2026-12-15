@@ -6,9 +6,11 @@ import 'package:screen_retriever/screen_retriever.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'app/app.dart';
+import 'core/services/app_config_dir.dart';
+import 'core/services/release_channel.dart';
 import 'core/services/window_prefs_service.dart';
 
-import 'dart:io' show Platform;
+import 'dart:io' show Directory, File, Platform, exit;
 
 /// Whether a window at [prefs]'s saved geometry would land visibly on one of
 /// the currently-connected displays.
@@ -40,8 +42,29 @@ Future<bool> _isPositionOnScreen(WindowPrefs prefs) async {
   }
 }
 
-void main() async {
+void main(List<String> args) async {
+  if (Platform.isWindows &&
+      args.isNotEmpty &&
+      args.first == '--verify-channel') {
+    if (args.length != 2 || !RegExp(r'^[a-f0-9]{32}$').hasMatch(args.last)) {
+      exit(2);
+    }
+    try {
+      final result = File(
+        '${Directory.systemTemp.path}\\projector-grid-${args.last}.txt',
+      );
+      result.createSync(exclusive: true);
+      result.writeAsStringSync(isBeta ? 'Beta:$betaVersion' : 'Stable');
+      exit(0);
+    } on Exception {
+      exit(1);
+    }
+  }
+
   WidgetsFlutterBinding.ensureInitialized();
+  if (Platform.isWindows && isBeta) {
+    ensureBetaConfigDirectory(Platform.environment['APPDATA'] ?? '');
+  }
 
   if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
     await windowManager.ensureInitialized();
@@ -59,7 +82,7 @@ void main() async {
       // Only center on first run / no saved geometry — otherwise restore to
       // wherever the user last left the window.
       center: savedPrefs == null,
-      title: 'Projector Grid',
+      title: appTitle,
     );
 
     windowManager.addListener(_WindowGeometryPersistence());

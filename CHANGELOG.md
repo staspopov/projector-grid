@@ -4,6 +4,56 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### For Users
+
+#### Added
+- Windows Beta installs alongside Stable, with separate settings, recent
+  projects and window positions. The title shows the Beta version.
+
+#### Fixed
+- Fixed PJLink authentication for password-protected Panasonic projectors.
+- Panasonic control errors no longer appear as successful commands, and
+  delayed shutter status responses now update the displayed state.
+
+## [1.4.4] - 2026-12-05
+
+### For Users
+
+#### Added
+- Projector cards show the active resolution and refresh rate beneath the IP address, or a red NO SIGNAL when video is lost.
+- Panasonic signal status now updates during fast polling and logs loss and restoration.
+- Monitoring shows NO SIGNAL in red for Panasonic projectors connected in non-protected mode.
+
+## [1.4.3] - 2026-12-04
+
+### For Users
+
+#### Changed
+- Improved status refresh and recovery when a projector stops responding.
+- Faster, independent polling across projectors.
+- Panasonic settings now show their current values, including Back Color. Panasonic controls share the Christie-style test-pattern grid and lens layout.
+- Christie Lens shows the throw ratio when the projector reports a numeric range.
+
+## [1.4.2] - 2026-12-03
+
+### For Users
+
+#### Changed
+- Panasonic controls now use the same layout and visual style as Christie controls, with a dedicated Lens tab.
+- Panasonic controls read available inputs from each projector over PJLink and show matching inputs when several projectors are selected.
+
+## [1.4.1] - 2026-12-03
+
+### For Users
+
+#### Added
+- Background checks for newer Windows releases.
+
+#### Changed
+- Faster power and error reporting for Christie and Panasonic projectors.
+
 ## [1.4.0] - 2026-08-25
 
 ### For Users

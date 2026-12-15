@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/services/release_channel.dart';
 import '../core/services/windows_updates.dart';
 import '../core/theme/app_theme.dart';
 import '../features/workspace/presentation/providers/app_settings_provider.dart';
@@ -83,7 +84,7 @@ class _MyAppState extends ConsumerState<MyApp> {
   Widget build(BuildContext context) {
     final themeMode = ref.watch(appSettingsProvider.select((s) => s.themeMode));
     return MaterialApp(
-      title: 'Projector Grid',
+      title: appTitle,
       scaffoldMessengerKey: _messenger,
       theme: AppTheme.lightTheme,
       darkTheme: AppTheme.darkTheme,

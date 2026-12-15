@@ -17,7 +17,7 @@ flutter doctor
 
 ```bash
 # Clone the repository
-git clone -c core.autocrlf=false https://github.com/staspopov/projector-grid.git
+git clone https://github.com/staspopov/projector-grid.git
 cd projector-grid
 
 # Install dependencies
@@ -103,8 +103,10 @@ Project state is saved as JSON in the platform config directory:
 ### Windows x64 validation
 
 CI runs on pull requests targeting `main` and pushes to `main`. Use Flutter 3.47.9 stable
-(Dart 3.13.7) and a fresh checkout as shown above. Keep LF line endings because
-Riverpod hashes can depend on multiline string contents. Run these steps in PowerShell,
+(Dart 3.13.7) and a fresh checkout as shown above. The repository enforces LF for
+Dart files because Riverpod hashes can depend on multiline string contents.
+Existing checkouts may still use CRLF. Check with `git ls-files --eol '*.dart'`
+and use a fresh clone if you see `w/crlf`. Run these steps in PowerShell,
 stopping at the first failure:
 
 ```powershell

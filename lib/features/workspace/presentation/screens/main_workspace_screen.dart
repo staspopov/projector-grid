@@ -163,6 +163,7 @@ class _WorkspaceBodyState extends ConsumerState<_WorkspaceBody> {
 
 class _MainWorkspaceScreenState extends ConsumerState<MainWorkspaceScreen>
     with WindowListener {
+  bool _openingStartup = false;
   bool _showProjects = true;
   bool _hasOpenedWorkspace = false;
   static const _quitChannel = MethodChannel('projector_grid/quit');
@@ -170,11 +171,40 @@ class _MainWorkspaceScreenState extends ConsumerState<MainWorkspaceScreen>
   @override
   void initState() {
     super.initState();
+    final settings = ref.read(appSettingsProvider);
+    if (settings.openProjectOnStartup) {
+      _openingStartup = true;
+      // The file error listener and Scaffold must be ready before Open.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openStartup(settings.startupProjectPath);
+      });
+    }
     windowManager.addListener(this);
     windowManager.setPreventClose(true);
     if (Platform.isMacOS) {
       _quitChannel.setMethodCallHandler(_handleQuitChannelCall);
     }
+  }
+
+  Future<void> _openStartup(String path) async {
+    var opened = false;
+    if (AppSettings.isLocalProject(path)) {
+      opened = await ref.read(projectStateProvider.notifier).openProject(path);
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Failed to open project: Choose a local .pgrid file in Preferences.',
+          ),
+        ),
+      );
+    }
+    if (!mounted) return;
+    setState(() {
+      _openingStartup = false;
+      _showProjects = !opened;
+      _hasOpenedWorkspace = opened;
+    });
   }
 
   @override
@@ -254,6 +284,9 @@ class _MainWorkspaceScreenState extends ConsumerState<MainWorkspaceScreen>
     final projectNotifier = ref.read(projectStateProvider.notifier);
     final workspaceNotifier = ref.read(workspaceProvider.notifier);
 
+    if (_openingStartup) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
     if (_showProjects && !_hasOpenedWorkspace) {
       return Scaffold(
         body: ProjectsScreen(

@@ -82,8 +82,11 @@ void main(List<String> args) async {
       // Only center on first run / no saved geometry — otherwise restore to
       // wherever the user last left the window.
       center: savedPrefs == null,
-      title: appTitle,
     );
+
+    // Set the default before runApp so late window setup cannot overwrite
+    // the title of a project already opened on startup.
+    await windowManager.setTitle(appTitle);
 
     windowManager.addListener(_WindowGeometryPersistence());
     await windowManager.setPreventClose(true);

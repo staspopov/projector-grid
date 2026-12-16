@@ -348,6 +348,7 @@ class ProjectStateNotifier extends _$ProjectStateNotifier {
 Add-Type -AssemblyName System.Windows.Forms
 $owner = New-Object System.Windows.Forms.Form
 $owner.TopMost = $true
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $dialog = New-Object System.Windows.Forms.OpenFileDialog
 $dialog.Filter = 'Projector Grid Project (*.pgrid)|*.pgrid'
 $dialog.Title = 'Open Project'
@@ -363,7 +364,7 @@ if ($r -eq 'OK') { Write-Output $dialog.FileName }
                   ? 'Christie Twist (*.twistx)|*.twistx'
                   : 'Projector Grid Project (*.pgrid)|*.pgrid',
             ),
-      ]);
+      ], stdoutEncoding: utf8);
       final path = result.stdout.toString().trim();
       return path.isEmpty ? null : path;
     } else if (Platform.isMacOS) {

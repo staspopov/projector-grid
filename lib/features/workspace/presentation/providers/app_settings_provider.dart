@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
+
 import '../../../../core/services/app_config_dir.dart';
 
 part 'app_settings_provider.g.dart';
@@ -16,6 +18,17 @@ class AppSettings {
   final int oscSendPort;
   final bool showLogs;
   final bool isMonitoringView;
+  final bool openProjectOnStartup;
+  final String startupProjectPath;
+
+  static bool isLocalProject(String path) {
+    if (!path.toLowerCase().endsWith('.pgrid') || path.contains('\x00')) {
+      return false;
+    }
+    return Platform.isWindows
+        ? RegExp(r'^[a-zA-Z]:[\\/]').hasMatch(path)
+        : path.startsWith('/') && !path.startsWith('//');
+  }
 
   const AppSettings({
     this.pollingIntervalSeconds = 60,
@@ -27,6 +40,8 @@ class AppSettings {
     this.oscSendPort = 9000,
     this.showLogs = false,
     this.isMonitoringView = false,
+    this.openProjectOnStartup = false,
+    this.startupProjectPath = '',
   });
 
   AppSettings copyWith({
@@ -39,9 +54,12 @@ class AppSettings {
     int? oscSendPort,
     bool? showLogs,
     bool? isMonitoringView,
+    bool? openProjectOnStartup,
+    String? startupProjectPath,
   }) {
     return AppSettings(
-      pollingIntervalSeconds: pollingIntervalSeconds ?? this.pollingIntervalSeconds,
+      pollingIntervalSeconds:
+          pollingIntervalSeconds ?? this.pollingIntervalSeconds,
       themeMode: themeMode ?? this.themeMode,
       oscActive: oscActive ?? this.oscActive,
       oscNetworkDevice: oscNetworkDevice ?? this.oscNetworkDevice,
@@ -50,6 +68,8 @@ class AppSettings {
       oscSendPort: oscSendPort ?? this.oscSendPort,
       showLogs: showLogs ?? this.showLogs,
       isMonitoringView: isMonitoringView ?? this.isMonitoringView,
+      openProjectOnStartup: openProjectOnStartup ?? this.openProjectOnStartup,
+      startupProjectPath: startupProjectPath ?? this.startupProjectPath,
     );
   }
 
@@ -63,6 +83,8 @@ class AppSettings {
     'oscSendPort': oscSendPort,
     'showLogs': showLogs,
     'isMonitoringView': isMonitoringView,
+    'openProjectOnStartup': openProjectOnStartup,
+    'startupProjectPath': startupProjectPath,
   };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) => AppSettings(
@@ -78,6 +100,10 @@ class AppSettings {
     oscSendPort: (json['oscSendPort'] as int?) ?? 9000,
     showLogs: (json['showLogs'] as bool?) ?? false,
     isMonitoringView: (json['isMonitoringView'] as bool?) ?? false,
+    openProjectOnStartup: json['openProjectOnStartup'] == true,
+    startupProjectPath: json['startupProjectPath'] is String
+        ? json['startupProjectPath'] as String
+        : '',
   );
 }
 
@@ -99,12 +125,30 @@ class AppSettingsNotifier extends _$AppSettingsNotifier {
     }
   }
 
-  void _save(AppSettings settings) {
+  bool _save(AppSettings settings) {
     try {
       final file = File(_filePath);
       file.parent.createSync(recursive: true);
       file.writeAsStringSync(jsonEncode(settings.toJson()));
-    } catch (_) {}
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  bool setStartupProject(bool enabled, String path) {
+    if (enabled && !AppSettings.isLocalProject(path)) return false;
+    if (enabled == state.openProjectOnStartup &&
+        path == state.startupProjectPath) {
+      return true;
+    }
+    final next = state.copyWith(
+      openProjectOnStartup: enabled,
+      startupProjectPath: path,
+    );
+    if (!_save(next)) return false;
+    state = next;
+    return true;
   }
 
   void setPollingInterval(int seconds) {

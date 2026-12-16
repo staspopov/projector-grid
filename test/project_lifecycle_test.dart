@@ -261,7 +261,14 @@ void main() {
     expect(nodes().first.modelName, 'Boxer');
     expect(nodes().first.intakeTemp, '36');
     final raw = b.readAsStringSync();
-    expect(raw, isNot(contains(RegExp('Boxer|intakeTemp|revision|modelName'))));
+    expect(
+      raw,
+      isNot(
+        contains(
+          RegExp('Boxer|intakeTemp|revision|modelName|connectionGeneration'),
+        ),
+      ),
+    );
     expect(jsonDecode(raw)['version'], 3);
     expect(await controller.openProject(b.path), true);
     expect(nodes().first.name, 'A');

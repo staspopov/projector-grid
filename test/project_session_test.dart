@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:projector_grid/core/services/panasonic_protocol_service.dart';
 import 'package:projector_grid/core/services/projector_probe_result.dart';
 import 'package:projector_grid/features/workspace/domain/christie_network.dart';
+import 'package:projector_grid/features/workspace/domain/projector_group.dart';
 import 'package:projector_grid/features/workspace/domain/projector_node.dart';
 import 'package:projector_grid/features/workspace/domain/projector_telemetry.dart';
 import 'package:projector_grid/features/workspace/domain/scheduled_task.dart';
@@ -86,6 +87,7 @@ class _Christie extends ChristieDriver {
     return accepted.future;
   }
 
+  Completer<ChristieSettingsResult>? pendingSettings;
   int networkChanges = 0;
   @override
   Future<ChristieSettingsResult> changeNetwork(
@@ -93,6 +95,7 @@ class _Christie extends ChristieDriver {
     ChristieNetworkSettings settings,
   ) async {
     networkChanges++;
+    if (pendingSettings != null) return pendingSettings!.future;
     return ChristieSettingsResult.accepted;
   }
 
@@ -191,8 +194,8 @@ void main() {
     tester,
     r,
   ) async {
-    final n = card().copyWith(brand: ProjectorBrand.christie);
-    r.ws.setNodes([n]);
+    r.ws.setNodes([card().copyWith(brand: ProjectorBrand.christie)]);
+    final n = r.nodes.single;
     final pending = r.ws.setChristieControl(n, 'TEST', 1);
     r.ws.updateNode('0', '127.0.0.2', 1024, '', '', ProjectorBrand.christie);
     r.christie.accepted.complete(true);
@@ -205,6 +208,307 @@ void main() {
     final n = r.nodes[id];
     r.ws.updateNode(n.id, '127.0.0.2', n.port, n.login, n.password, n.brand);
   }
+
+  group('endpoint ABA', () {
+    void restore(_Rig r, [int id = 0]) {
+      change(r, id);
+      r.ws.undo();
+    }
+
+    _sessionTest('old QSH cannot overwrite fresh shutter telemetry', (
+      tester,
+      r,
+    ) async {
+      r.pan.sent.complete(true);
+      r.pan.health.complete('ready');
+      await r.ws.sendCommandToAll('PON');
+      await tester.pump(const Duration(seconds: 8));
+      expect(r.pan.queries, 1);
+      restore(r);
+      await tester.pump();
+      r.pan.reads.single.complete(
+        const ProjectorTelemetry(
+          serialNumber: 'fresh',
+          shutterStatus: ShutterStatus.closed,
+        ),
+      );
+      await tester.pump();
+      expect(r.nodes.single.serialNumber, 'fresh');
+      r.pan.shutter.complete('0');
+      await tester.pump();
+      expect(r.nodes.single.shutterStatus, ShutterStatus.closed);
+    });
+
+    for (final deleted in [false, true]) {
+      _sessionTest(
+        'late shutter acknowledgement after ${deleted ? "delete and Undo" : "manual address restore"}',
+        (tester, r) async {
+          final original = r.nodes.single;
+          final command = r.ws.sendCommandToAll('OSH:0');
+          if (deleted) {
+            r.ws.deleteNode(original.id);
+            r.ws.undo();
+          } else {
+            change(r);
+            r.ws.updateNode(
+              original.id,
+              original.ipAddress,
+              original.port,
+              original.login,
+              original.password,
+              original.brand,
+            );
+          }
+          expect(r.nodes.single.ipAddress, original.ipAddress);
+          r.pan.sent.complete(true);
+          await command;
+          expect(r.nodes.single.shutterStatus, ShutterStatus.closed);
+        },
+      );
+    }
+
+    _sessionTest(
+      'restored card polls independently and ignores late full telemetry',
+      (tester, r) async {
+        final old = r.ws.refreshAll();
+        await tester.pump();
+        expect(r.pan.reads, hasLength(1));
+        restore(r);
+        await tester.pump();
+        expect(r.pan.reads, hasLength(2));
+        r.pan.reads.last.complete(
+          const ProjectorTelemetry(serialNumber: 'fresh'),
+        );
+        await tester.pump();
+        expect(r.nodes.single.serialNumber, 'fresh');
+        r.pan.reads.first.complete(
+          const ProjectorTelemetry(serialNumber: 'stale'),
+        );
+        await old;
+        await tester.pump();
+        expect(r.nodes.single.serialNumber, 'fresh');
+        expect(r.pan.reads, hasLength(2));
+      },
+    );
+
+    _sessionTest('retired full poll cannot remove the replacement poll', (
+      tester,
+      r,
+    ) async {
+      var released = false;
+      final old = r.ws.refreshAll().then((_) {
+        released = true;
+      });
+      await tester.pump();
+      r.ws.deleteNode('0');
+      r.ws.undo();
+      await tester.pump();
+      expect(released, isTrue);
+      expect(r.pan.reads, hasLength(2));
+      r.pan.reads.first.complete(
+        const ProjectorTelemetry(serialNumber: 'stale'),
+      );
+      await old;
+      await tester.pump();
+      expect(r.nodes.single.serialNumber, '-');
+      final next = r.ws.refreshAll();
+      await tester.pump();
+      expect(r.pan.reads, hasLength(2));
+      r.pan.reads.last.complete(const ProjectorTelemetry(serialNumber: 'new'));
+      await next;
+      expect(r.nodes.single.serialNumber, 'new');
+    });
+
+    _sessionTest('Panasonic delay cannot query restored connection', (
+      tester,
+      r,
+    ) async {
+      r.pan.sent.complete(true);
+      r.pan.health.complete('ready');
+      await r.ws.sendCommandToAll('PON');
+      restore(r);
+      await tester.pump(const Duration(seconds: 9));
+      expect(r.pan.queries, 0);
+    });
+
+    _sessionTest('Christie delay cannot probe restored connection', (
+      tester,
+      r,
+    ) async {
+      r.ws.setNodes([card().copyWith(brand: ProjectorBrand.christie)]);
+      r.christie.accepted.complete(true);
+      await r.ws.sendCommandToAll('PON');
+      restore(r);
+      await tester.pump();
+      expect(r.christie.probes, ['127.0.0.1']);
+      await tester.pump(const Duration(seconds: 1));
+      expect(r.christie.probes, hasLength(1));
+    });
+
+    _sessionTest('old Christie stream cannot replace a fresh reading', (
+      tester,
+      r,
+    ) async {
+      r.ws.setNodes([card().copyWith(brand: ProjectorBrand.christie)]);
+      final old = r.nodes.single;
+      restore(r);
+      await tester.pump();
+      r.christie.events.add(
+        ChristieSignalUpdate(
+          r.nodes.single,
+          const ProjectorTelemetry(modelName: 'fresh'),
+        ),
+      );
+      r.christie.events.add(
+        ChristieSignalUpdate(old, const ProjectorTelemetry(modelName: 'stale')),
+      );
+      await tester.pump();
+      expect(r.nodes.single.modelName, 'fresh');
+    });
+
+    _sessionTest(
+      'queued command skips restored card but sends to unchanged peers',
+      (tester, r) async {
+        r.ws.setNodes(List.generate(102, card));
+        final pending = r.ws.sendCommandToAll('OSH:0');
+        expect(r.pan.commands, hasLength(100));
+        restore(r, 100);
+        await tester.pump();
+        r.pan.reads.single.complete(const ProjectorTelemetry());
+        await tester.pump();
+        expect(r.nodes[100].connectionStatus, ConnectionStatus.connected);
+        r.pan.sent.complete(true);
+        await pending;
+        expect(r.pan.commands, hasLength(101));
+        expect(r.nodes[100].shutterStatus, ShutterStatus.closed);
+        expect(r.nodes[101].shutterStatus, ShutterStatus.open);
+      },
+    );
+
+    _sessionTest(
+      'late Christie network result cannot rewrite restored address',
+      (tester, r) async {
+        r.ws.setNodes([card().copyWith(brand: ProjectorBrand.christie)]);
+        final original = r.nodes.single;
+        final gate = r.christie.pendingSettings =
+            Completer<ChristieSettingsResult>();
+        final pending = r.ws.applyChristieSettings(
+          original,
+          network: const ChristieNetworkSettings(
+            '192.0.2.2',
+            '255.255.255.0',
+            '192.0.2.1',
+          ),
+        );
+        expect(r.christie.networkChanges, 1);
+        restore(r);
+        gate.complete(ChristieSettingsResult.accepted);
+        await pending;
+        expect(r.nodes.single.ipAddress, original.ipAddress);
+        expect(r.ws.canRedo, true);
+      },
+    );
+
+    _sessionTest(
+      'old health query cannot block restored full poll or write signal',
+      (tester, r) async {
+        r.pan.sent.complete(true);
+        await r.ws.sendCommandToAll('PON');
+        expect(r.pan.healthCalls, 1);
+        restore(r);
+        await tester.pump();
+        expect(r.pan.reads, hasLength(1));
+        r.pan.reads.single.complete(const ProjectorTelemetry(signal: 'fresh'));
+        await tester.pump();
+        r.pan.health.complete('old');
+        await tester.pump();
+        expect(r.nodes.single.signal, 'fresh');
+      },
+    );
+
+    _sessionTest(
+      'retired reads keep their slot and stale queue entries are skipped',
+      (tester, r) async {
+        r.ws.setNodes(List.generate(17, card));
+        final original = r.ws.refreshAll();
+        await tester.pump();
+        expect(r.pan.reads, hasLength(16));
+        restore(r, 16);
+        restore(r, 0);
+        await tester.pump();
+        expect(r.pan.reads, hasLength(16));
+        r.pan.reads.first.complete(
+          const ProjectorTelemetry(serialNumber: 'stale'),
+        );
+        await tester.pump();
+        expect(r.pan.reads, hasLength(17));
+        expect(r.nodes.first.serialNumber, '-');
+        for (final read in r.pan.reads.skip(1)) {
+          read.complete(const ProjectorTelemetry(serialNumber: 'live'));
+        }
+        await tester.pump();
+        await original;
+        expect(r.pan.reads, hasLength(18));
+        r.pan.reads.last.complete(
+          const ProjectorTelemetry(serialNumber: 'live'),
+        );
+        await tester.pump();
+        expect(r.nodes.every((n) => n.serialNumber == 'live'), true);
+        expect(r.status.isPolling, false);
+      },
+    );
+
+    _sessionTest('redo of port change cannot revive prior shutter command', (
+      tester,
+      r,
+    ) async {
+      final n = r.nodes.single;
+      r.ws.updateNode(
+        n.id,
+        n.ipAddress,
+        n.port + 1,
+        n.login,
+        n.password,
+        n.brand,
+      );
+      await tester.pump();
+      r.pan.reads.single.complete(const ProjectorTelemetry());
+      await tester.pump();
+      final pending = r.ws.sendCommandToAll('OSH:0');
+      expect(r.pan.commands, hasLength(1));
+      r.ws.undo();
+      r.ws.redo();
+      r.pan.sent.complete(true);
+      await pending;
+      expect(r.nodes.single.port, n.port + 1);
+      expect(r.nodes.single.shutterStatus, ShutterStatus.closed);
+    });
+
+    _sessionTest(
+      'group, move, undo and telemetry preserve in-flight commands',
+      (tester, r) async {
+        final command = r.ws.sendCommandToAll('OSH:0');
+        r.ws.addGroup(const ProjectorGroup(id: 'g', name: 'test', color: 1));
+        r.ws.assignNodesToGroup(['0'], 'g');
+        r.ws.setNodePositionsFromDrag('0', const Offset(20, 0), {
+          '0': Offset.zero,
+        });
+        r.ws.endMove();
+        r.ws.undo();
+        r.ws.redo();
+        final poll = r.ws.refreshAll();
+        await tester.pump();
+        r.pan.reads.single.complete(
+          const ProjectorTelemetry(serialNumber: 'new'),
+        );
+        await poll;
+        r.pan.sent.complete(true);
+        await command;
+        expect(r.nodes.single.serialNumber, 'new');
+        expect(r.nodes.single.shutterStatus, ShutterStatus.open);
+      },
+    );
+  });
 
   _sessionTest('late shutter command cannot update changed endpoint', (
     tester,
@@ -290,8 +594,10 @@ void main() {
     tester,
     r,
   ) async {
-    final n = card().copyWith(brand: ProjectorBrand.christie, name: 'Boxer');
-    r.ws.setNodes([n]);
+    r.ws.setNodes([
+      card().copyWith(brand: ProjectorBrand.christie, name: 'Boxer'),
+    ]);
+    final n = r.nodes.single;
     r.ws.saveBeforeMove();
     r.ws.setNodePositionsFromDrag(n.id, const Offset(20, 0), {
       n.id: Offset.zero,
@@ -328,11 +634,10 @@ void main() {
     tester,
     r,
   ) async {
-    final n = card().copyWith(
-      brand: ProjectorBrand.christie,
-      name: 'Griffyn RGB',
-    );
-    r.ws.setNodes([n]);
+    r.ws.setNodes([
+      card().copyWith(brand: ProjectorBrand.christie, name: 'Griffyn RGB'),
+    ]);
+    final n = r.nodes.single;
     r.ws.setNodePositionsFromDrag(n.id, const Offset(20, 0), {
       n.id: Offset.zero,
     });
@@ -355,12 +660,14 @@ void main() {
   _sessionTest(
     'history restores only local endpoints and requests monitoring',
     (tester, r) async {
-      final n = card().copyWith(
-        brand: ProjectorBrand.christie,
-        modelName: 'Boxer',
-        intakeTemp: '30',
-      );
-      r.ws.setNodes([n]);
+      r.ws.setNodes([
+        card().copyWith(
+          brand: ProjectorBrand.christie,
+          modelName: 'Boxer',
+          intakeTemp: '30',
+        ),
+      ]);
+      final n = r.nodes.single;
       r.ws.updateNode(n.id, n.ipAddress, n.port, n.login, n.password, n.brand);
       expect(r.ws.canUndo, false);
       await r.ws.applyChristieSettings(
@@ -488,10 +795,11 @@ void main() {
     final old = r.christie;
     final node = card().copyWith(brand: ProjectorBrand.christie);
     r.ws.setNodes([node]);
+    final oldTarget = r.nodes.single;
     r.project.newProject();
     r.ws.setNodes([node]);
     old.events.add(
-      ChristieSignalUpdate(node, ProjectorTelemetry(signal: 'stale')),
+      ChristieSignalUpdate(oldTarget, ProjectorTelemetry(signal: 'stale')),
     );
     await tester.pump();
     expect(r.nodes.single.signal, isNot('stale'));

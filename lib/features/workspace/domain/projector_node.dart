@@ -47,6 +47,9 @@ abstract class ProjectorNode with _$ProjectorNode {
     required String id,
     required String name,
     String? modelName,
+
+    /// Runtime identity of this connection. Zero in configuration snapshots.
+    @Default(0) int connectionGeneration,
     required String ipAddress,
     @Default(ProjectorBrand.panasonic) ProjectorBrand brand,
     @Default(1024) int port,

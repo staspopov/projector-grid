@@ -115,7 +115,10 @@ void main() {
         );
         workspace.setNodes([target]);
         expect(
-          await workspace.applyChristieSettings(target, network: network),
+          await workspace.applyChristieSettings(
+            container.read(workspaceProvider).single,
+            network: network,
+          ),
           outcome,
         );
         final changed = outcome != ChristieSettingsResult.rejected;

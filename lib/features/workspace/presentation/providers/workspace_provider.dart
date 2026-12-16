@@ -39,16 +39,18 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
 
   final ProjectorDriverRegistry Function() _createRegistry;
   ProjectorDriverRegistry _driverRegistry;
+  // Never rewind on Undo or reuse a deleted card's connection.
+  int _nextConnectionGeneration = 1;
   int _sessionId = 0;
   int get sessionId => _sessionId;
   bool _active(int session) => !_isPollingDisposed && session == _sessionId;
   Timer? _pollingTimer;
   Timer? _healthTimer;
-  final _fullPolls = <String, ({ProjectorNode node, Completer<void> done})>{};
-  final _activeFullPolls = <String>{};
-  final _fullQueue = Queue<({ProjectorNode node, Completer<void> done})>();
+  final _fullPolls = <int, Completer<void>>{};
+  final _activeFullPolls = <int>{};
+  final _fullQueue = Queue<ProjectorNode>();
   final _healthDue = <String, Duration>{};
-  final _recoveryPolls = <String>{};
+  final _recoveryPolls = <int>{};
   final _healthClock = Stopwatch();
   int _runningFullPolls = 0;
   static const _fullConcurrency = 16;
@@ -56,7 +58,7 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
   static const _recoveryConcurrency = 4;
   static const _healthInterval = Duration(seconds: 3);
   static const _recoveryInterval = Duration(seconds: 12);
-  final _healthPolls = <String, Future<void>>{};
+  final _healthPolls = <int, Future<void>>{};
   int _pollingIntervalSeconds = 60;
   int _pollingGeneration = 0;
   bool _isPollingDisposed = false;
@@ -72,7 +74,7 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
   int _nextRevision = 1;
   int get revision => _revision;
   _WorkspaceSnapshot? _moveStart;
-  final List<Timer> _optimisticTimers = [];
+  final _optimisticTimers = <Timer, int>{};
   final _pendingCommands = <void Function()>{};
 
   // A device may never answer. Detach callers at the switch and consume
@@ -128,7 +130,7 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
     _pollingGeneration++;
     _pollingTimer?.cancel();
     _healthTimer?.cancel();
-    for (final timer in _optimisticTimers) {
+    for (final timer in _optimisticTimers.keys) {
       timer.cancel();
     }
     _optimisticTimers.clear();
@@ -141,8 +143,8 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
     _driverRegistry.dispose();
     // Includes both queued and running reads. Their late finally blocks
     // belong to the retired session and must not complete these again.
-    for (final item in _fullPolls.values) {
-      item.done.complete();
+    for (final done in _fullPolls.values) {
+      done.complete();
     }
     _fullPolls.clear();
     _fullQueue.clear();
@@ -170,6 +172,7 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
             powerStatus: PowerStatus.standby,
             shutterStatus: ShutterStatus.closed,
             modelName: null,
+            connectionGeneration: 0,
             serialNumber: '-',
             runtime: '-',
             intakeTemp: '-',
@@ -217,6 +220,7 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
       final live = currentMap[saved.id];
       if (live != null && _sameEndpoint(saved, live)) {
         return saved.copyWith(
+          connectionGeneration: live.connectionGeneration,
           modelName: live.modelName,
           connectionStatus: live.connectionStatus,
           powerStatus: live.powerStatus,
@@ -233,8 +237,9 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
           activeLamps: live.activeLamps,
         );
       }
-      refresh.add(saved);
-      return saved;
+      final restored = _newConnection(saved);
+      refresh.add(restored);
+      return restored;
     }).toList();
   }
 
@@ -341,6 +346,10 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
     ref.read(eventLogProvider.notifier).log(event);
   }
 
+  ProjectorNode _newConnection(ProjectorNode node) =>
+      node.copyWith(connectionGeneration: _nextConnectionGeneration++);
+
+  // History compares configuration only. Async work must also match its lifetime.
   bool _sameEndpoint(ProjectorNode n, ProjectorNode source) =>
       n.id == source.id &&
       n.brand == source.brand &&
@@ -349,9 +358,13 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
       n.login == source.login &&
       n.password == source.password;
 
+  bool _sameConnection(ProjectorNode n, ProjectorNode source) =>
+      n.connectionGeneration == source.connectionGeneration &&
+      _sameEndpoint(n, source);
+
   ProjectorNode? _currentEndpoint(ProjectorNode source) => _isPollingDisposed
       ? null
-      : state.where((n) => _sameEndpoint(n, source)).firstOrNull;
+      : state.where((n) => _sameConnection(n, source)).firstOrNull;
 
   void _trackSignal(
     ProjectorNode node,
@@ -435,23 +448,26 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
     final nodes = state.where((node) => node.brand == ProjectorBrand.panasonic);
     for (final node in nodes) {
       final due = _healthDue[node.id];
-      if ((due != null && due > now) || _activeFullPolls.contains(node.id)) {
+      if ((due != null && due > now) ||
+          _activeFullPolls.contains(node.connectionGeneration)) {
         continue;
       }
       if (node.connectionStatus == ConnectionStatus.offline) {
         if (_recoveryPolls.length >= _recoveryConcurrency ||
-            _fullPolls.containsKey(node.id)) {
+            _fullPolls.containsKey(node.connectionGeneration)) {
           continue;
         }
         _healthDue[node.id] = now + _recoveryInterval;
-        _recoveryPolls.add(node.id);
+        _recoveryPolls.add(node.connectionGeneration);
         unawaited(
           _pollSingleProjector(node).whenComplete(() {
-            if (_active(session)) _recoveryPolls.remove(node.id);
+            if (_active(session)) {
+              _recoveryPolls.remove(node.connectionGeneration);
+            }
           }),
         );
       } else if (_healthPolls.length < _healthConcurrency &&
-          !_healthPolls.containsKey(node.id) &&
+          !_healthPolls.containsKey(node.connectionGeneration) &&
           (node.connectionStatus == ConnectionStatus.connected ||
               node.connectionStatus == ConnectionStatus.unprotected)) {
         unawaited(_pollPanasonicHealth(node));
@@ -462,15 +478,15 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
   Future<void> _pollPanasonicHealth(ProjectorNode source) async {
     final node = _currentEndpoint(source);
     if (node == null ||
-        _activeFullPolls.contains(node.id) ||
-        _healthPolls.containsKey(node.id) ||
+        _activeFullPolls.contains(node.connectionGeneration) ||
+        _healthPolls.containsKey(node.connectionGeneration) ||
         (node.connectionStatus != ConnectionStatus.connected &&
             node.connectionStatus != ConnectionStatus.unprotected)) {
       return;
     }
     final session = _sessionId;
     final poll = _readPanasonicHealth(node);
-    _healthPolls[node.id] = poll;
+    _healthPolls[node.connectionGeneration] = poll;
     try {
       await poll;
     } on Exception {
@@ -479,7 +495,7 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
       if (current != null) _recordMissedHealthRead(current);
     } finally {
       if (_active(session)) {
-        _healthPolls.remove(node.id);
+        _healthPolls.remove(node.connectionGeneration);
         if (_currentEndpoint(node) != null) {
           _healthDue[node.id] = _healthClock.elapsed + _healthInterval;
         }
@@ -597,8 +613,17 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
     } else if (!listEquals(_stripTransient(state), _stripTransient(nodes))) {
       _revision = _nextRevision++;
     }
-    state = List<ProjectorNode>.from(nodes);
-    _driverRegistry.retainNodes(state);
+    final previous = {
+      if (!initial)
+        for (final n in state) n.id: n,
+    };
+    state = nodes.map((node) {
+      final old = previous[node.id];
+      return old != null && _sameEndpoint(old, node)
+          ? node.copyWith(connectionGeneration: old.connectionGeneration)
+          : _newConnection(node);
+    }).toList();
+    _prunePollingState();
     _missedHealthReads.clear();
     _healthDue.clear();
     _lastSignals.clear();
@@ -629,19 +654,11 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
 
   Future<void> _pollSingleProjector(ProjectorNode node) {
     if (_isPollingDisposed) return Future.value();
-    final pending = _fullPolls[node.id];
-    if (pending != null) {
-      if (_currentEndpoint(pending.node) != null) return pending.done.future;
-      final session = _sessionId;
-      return pending.done.future.then<void>((_) async {
-        if (!_active(session)) return;
-        final current = _currentEndpoint(node);
-        if (current != null) await _pollSingleProjector(current);
-      });
-    }
+    final pending = _fullPolls[node.connectionGeneration];
+    if (pending != null) return pending.future;
     final done = Completer<void>();
-    _fullPolls[node.id] = (node: node, done: done);
-    _fullQueue.add((node: node, done: done));
+    _fullPolls[node.connectionGeneration] = done;
+    _fullQueue.add(node);
     _startQueuedFullPolls();
     return done.future;
   }
@@ -651,16 +668,17 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
         _runningFullPolls < _fullConcurrency &&
         _fullQueue.isNotEmpty) {
       _runningFullPolls++;
-      final item = _fullQueue.removeFirst();
-      unawaited(_runFullPoll(item.node, item.done));
+      unawaited(_runFullPoll(_fullQueue.removeFirst()));
     }
   }
 
-  Future<void> _runFullPoll(ProjectorNode node, Completer<void> done) async {
+  Future<void> _runFullPoll(ProjectorNode node) async {
     final session = _sessionId;
-    _activeFullPolls.add(node.id);
+    _activeFullPolls.add(node.connectionGeneration);
     try {
-      await _healthPolls[node.id]?.onError<Exception>((_, _) {});
+      await _healthPolls[node.connectionGeneration]?.onError<Exception>(
+        (_, _) {},
+      );
       if (!_active(session)) return;
       final current = _currentEndpoint(node);
       if (current != null) await _readFullTelemetry(current);
@@ -671,9 +689,8 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
     } finally {
       if (_active(session)) {
         _runningFullPolls--;
-        _activeFullPolls.remove(node.id);
-        _fullPolls.remove(node.id);
-        done.complete();
+        _activeFullPolls.remove(node.connectionGeneration);
+        _fullPolls.remove(node.connectionGeneration)?.complete();
         _startQueuedFullPolls();
       }
     }
@@ -840,6 +857,7 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
       idx++;
       return ProjectorNode(
         id: '${DateTime.now().microsecondsSinceEpoch}_${rand.nextInt(100000)}_$idx',
+        connectionGeneration: _nextConnectionGeneration++,
         name: config['name'] ?? 'Projector ${state.length + idx}',
         ipAddress: config['ip'] as String,
         brand: _projectorBrandFromConfig(config['brand']),
@@ -1300,7 +1318,7 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
           final current = _currentEndpoint(node);
           if (current != null) unawaited(_pollSingleProjector(current));
         });
-        _optimisticTimers.add(timer);
+        _optimisticTimers[timer] = node.connectionGeneration;
       }
       return;
     }
@@ -1311,11 +1329,11 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
         _optimisticTimers.remove(t);
         _pollSpecificTelemetry(node, 'QSH');
       });
-      _optimisticTimers.add(t);
+      _optimisticTimers[t] = node.connectionGeneration;
     } else if (cmd == 'OSH:0') {
       state = state
           .map(
-            (n) => _sameEndpoint(n, node)
+            (n) => _sameConnection(n, node)
                 ? n.copyWith(shutterStatus: ShutterStatus.open)
                 : n,
           )
@@ -1324,7 +1342,7 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
     } else if (cmd == 'OSH:1') {
       state = state
           .map(
-            (n) => _sameEndpoint(n, node)
+            (n) => _sameConnection(n, node)
                 ? n.copyWith(shutterStatus: ShutterStatus.closed)
                 : n,
           )
@@ -1383,18 +1401,9 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
     ProjectorNode target, {
     ChristieNetworkSettings? network,
   }) async {
-    final current = state
-        .where(
-          (n) =>
-              n.id == target.id &&
-              n.brand == ProjectorBrand.christie &&
-              n.ipAddress == target.ipAddress &&
-              n.port == target.port &&
-              n.login == target.login &&
-              n.password == target.password,
-        )
-        .firstOrNull;
+    final current = _currentEndpoint(target);
     if (current == null ||
+        current.brand != ProjectorBrand.christie ||
         (network != null &&
             (network.error != null ||
                 state.any(
@@ -1423,20 +1432,11 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
         projectorName: current.name,
       ),
     );
-    final stillCurrent = state.any(
-      (n) =>
-          n.id == current.id &&
-          n.ipAddress == current.ipAddress &&
-          n.port == current.port &&
-          n.brand == current.brand &&
-          n.login == current.login &&
-          n.password == current.password,
-    );
     // A network change can close the connection before its reply arrives.
     // Follow the requested address without replaying the device command.
     if (result != ChristieSettingsResult.rejected &&
         network != null &&
-        stillCurrent) {
+        _currentEndpoint(current) != null) {
       updateNode(
         current.id,
         network.ip,
@@ -1467,10 +1467,10 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
       password: password,
     );
     if (_sameEndpoint(old, changed)) return;
-    final target = _stripTransient([changed]).single;
+    final target = _newConnection(_stripTransient([changed]).single);
     _saveSnapshot();
     state = [for (final node in state) node.id == id ? target : node];
-    _driverRegistry.retainNodes(state);
+    _prunePollingState();
     _resetEndpoint(target);
     _notifyStateChanged();
   }
@@ -1510,6 +1510,22 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
   }
 
   void _prunePollingState() {
+    final live = state.map((n) => n.connectionGeneration).toSet();
+    _optimisticTimers.removeWhere((timer, generation) {
+      if (live.contains(generation)) return false;
+      timer.cancel();
+      return true;
+    });
+    _fullQueue.removeWhere((node) => !live.contains(node.connectionGeneration));
+    // Release callers now. A running read still owns its concurrency slot
+    // until its own finally block runs, but cannot finish a replacement poll.
+    _fullPolls.removeWhere((generation, done) {
+      if (live.contains(generation)) return false;
+      done.complete();
+      return true;
+    });
+    _healthPolls.removeWhere((generation, _) => !live.contains(generation));
+
     final remaining = state.map((node) => node.id).toSet();
     _healthDue.removeWhere((id, _) => !remaining.contains(id));
     _missedHealthReads.removeWhere((id, _) => !remaining.contains(id));

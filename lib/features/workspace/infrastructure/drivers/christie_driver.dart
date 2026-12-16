@@ -317,6 +317,20 @@ class _ChristieSession {
   final _controlRevisions = <String, int>{};
   Object? _sessionToken;
   Timer? _retryTimer;
+  final _delays = <Timer, Completer<void>>{};
+
+  Future<void> _delay(Duration duration) {
+    if (_disposed) return Future.value();
+    final done = Completer<void>();
+    late Timer timer;
+    timer = Timer(duration, () {
+      _delays.remove(timer);
+      done.complete();
+    });
+    _delays[timer] = done;
+    return done.future;
+  }
+
   Future<void>? _pendingControls;
   Future<void>? _pendingVideo;
 
@@ -427,7 +441,7 @@ class _ChristieSession {
                 )) {
               return;
             }
-            await Future<void>.delayed(const Duration(milliseconds: 150));
+            await _delay(const Duration(milliseconds: 150));
           }
         }
       } catch (_) {
@@ -442,6 +456,7 @@ class _ChristieSession {
   }
 
   Future<String> _uploadWarpFile(ChristieWarpMap map) async {
+    if (_disposed) throw StateError('Project closed');
     final random = Random.secure();
     final boundary =
         '------------------------${List.generate(16, (_) => random.nextInt(16).toRadixString(16)).join()}';
@@ -462,6 +477,7 @@ class _ChristieSession {
       return await (() async {
         final upload = await _http.postUrl(endpoint);
         request = upload;
+        if (_disposed) throw StateError('Project closed');
         upload
           ..followRedirects = false
           ..persistentConnection = false
@@ -532,7 +548,7 @@ class _ChristieSession {
               'code': code,
             });
             if (current['value'] == value) return true;
-            await Future<void>.delayed(const Duration(milliseconds: 200));
+            await _delay(const Duration(milliseconds: 200));
           }
           return false;
         }
@@ -608,7 +624,7 @@ class _ChristieSession {
             // overwrite it with a potentially older control:get response.
             return true;
           }
-          await Future<void>.delayed(const Duration(milliseconds: 200));
+          await _delay(const Duration(milliseconds: 200));
         }
         return false;
       } catch (_) {
@@ -629,10 +645,12 @@ class _ChristieSession {
       DateTime.now().isBefore(_transitionDeadline!);
 
   Future<Object?> _rpc(String method, Object params, {Uri? endpoint}) async {
+    if (_disposed) throw StateError('Project closed');
     HttpClientRequest? request;
     try {
       return await (() async {
         request = await _http.postUrl(endpoint ?? _endpoint!);
+        if (_disposed) throw StateError('Project closed');
         request!.followRedirects = false;
         request!.headers.contentType = ContentType.json;
         final id = _id++;
@@ -853,7 +871,7 @@ class _ChristieSession {
         }
         if (!first.isCompleted) first.complete();
         // Bound an unexpectedly eager empty-queue response.
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+        await _delay(const Duration(milliseconds: 50));
       }
     } catch (error) {
       if (_active(token)) _failed(error, established: true);
@@ -867,7 +885,7 @@ class _ChristieSession {
   Future<void> _watchVideo(Object token) async {
     while (_active(token)) {
       await _readVideo(token);
-      await Future<void>.delayed(const Duration(seconds: 2));
+      await _delay(const Duration(seconds: 2));
     }
   }
 
@@ -911,7 +929,7 @@ class _ChristieSession {
   Future<void> _watchControls(Object token) async {
     var failures = 0;
     while (_active(token)) {
-      await Future<void>.delayed(const Duration(seconds: 5));
+      await _delay(const Duration(seconds: 5));
       if (!_active(token)) return;
       try {
         await _readControls(token);
@@ -989,6 +1007,11 @@ class _ChristieSession {
   void dispose() {
     _disposed = true;
     _retryTimer?.cancel();
+    for (final entry in _delays.entries) {
+      entry.key.cancel();
+      entry.value.complete();
+    }
+    _delays.clear();
     online = false;
     _http.close(force: true);
   }

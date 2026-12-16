@@ -16,6 +16,7 @@ class ProjectorCard extends ConsumerStatefulWidget {
   final GestureDragDownCallback onPanDown;
   final GestureDragUpdateCallback onPanUpdate;
   final GestureDragEndCallback onPanEnd;
+  final GestureDragCancelCallback? onPanCancel;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
   final VoidCallback onColorCorrection;
@@ -34,6 +35,7 @@ class ProjectorCard extends ConsumerStatefulWidget {
     required this.onPanDown,
     required this.onPanUpdate,
     required this.onPanEnd,
+    this.onPanCancel,
     required this.onEdit,
     required this.onDelete,
     required this.onColorCorrection,
@@ -66,7 +68,7 @@ class _ProjectorCardState extends ConsumerState<ProjectorCard> {
       return const Text('LASER', style: TextStyle(fontSize: 10));
     }
     if (node.brand == ProjectorBrand.christie) {
-      final model = node.name.toLowerCase();
+      final model = node.effectiveModel.toLowerCase();
       return Text(
         model.contains('boxer')
             ? 'LAMPS'
@@ -305,6 +307,7 @@ class _ProjectorCardState extends ConsumerState<ProjectorCard> {
               onPanDown: widget.onPanDown,
               onPanUpdate: widget.onPanUpdate,
               onPanEnd: widget.onPanEnd,
+              onPanCancel: widget.onPanCancel,
               onSecondaryTapUp: (details) {
                 _menuController.open(
                   position: details.localPosition * widget.zoom,
@@ -440,13 +443,16 @@ class _ProjectorCardState extends ConsumerState<ProjectorCard> {
                             horizontal: 8.0,
                             vertical: 4.0,
                           ),
-                          child: Text(
-                            node.name,
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              fontWeight: FontWeight.bold,
+                          child: Tooltip(
+                            message: node.effectiveModel,
+                            child: Text(
+                              node.name,
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                fontWeight: FontWeight.bold,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
                         Padding(

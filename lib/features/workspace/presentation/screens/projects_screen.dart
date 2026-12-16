@@ -108,14 +108,17 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
     super.dispose();
   }
 
-  Future<void> _open(Future<bool> Function() action) async {
+  Future<void> _open({bool create = false, String? path}) async {
     if (_opening) return;
     setState(() => _opening = true);
     try {
-      if (await TopMenuBar.confirmUnsavedChanges(context, ref) && mounted) {
-        final opened = await action();
-        if (mounted && opened) widget.onOpen();
-      }
+      final opened = await TopMenuBar.changeProject(
+        context,
+        ref,
+        create: create,
+        path: path,
+      );
+      if (mounted && opened) widget.onOpen();
     } finally {
       if (mounted) setState(() => _opening = false);
     }
@@ -124,7 +127,6 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
   @override
   Widget build(BuildContext context) {
     final projects = ref.watch(projectStateProvider);
-    final controller = ref.read(projectStateProvider.notifier);
     final theme = Theme.of(context);
     return Center(
       child: ConstrainedBox(
@@ -159,18 +161,11 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
                     runSpacing: 8,
                     children: [
                       FilledButton(
-                        onPressed: _opening
-                            ? null
-                            : () => _open(() async {
-                                controller.newProject();
-                                return true;
-                              }),
+                        onPressed: _opening ? null : () => _open(create: true),
                         child: const Text('New Project'),
                       ),
                       OutlinedButton(
-                        onPressed: _opening
-                            ? null
-                            : () => _open(controller.pickAndOpenProject),
+                        onPressed: _opening ? null : () => _open(),
                         child: const Text('Open File…'),
                       ),
                     ],
@@ -187,16 +182,7 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
-                      onTap: _opening
-                          ? null
-                          : () => _open(() async {
-                              await controller.openProject(path);
-                              return mounted &&
-                                  ref
-                                          .read(projectStateProvider)
-                                          .currentFilePath ==
-                                      path;
-                            }),
+                      onTap: _opening ? null : () => _open(path: path),
                     ),
                 ]);
                 final lan = _panel('Available on LAN', Icons.lan_outlined, [

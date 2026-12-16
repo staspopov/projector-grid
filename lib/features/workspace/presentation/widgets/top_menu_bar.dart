@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:window_manager/window_manager.dart';
+
 import '../providers/workspace_provider.dart';
 import '../providers/project_provider.dart';
 import '../providers/app_settings_provider.dart';
@@ -35,9 +36,7 @@ class TopMenuBar extends ConsumerWidget {
                     shortcutLabel,
                     style: TextStyle(
                       fontSize: 12,
-                      color: Theme.of(context)
-                          .colorScheme
-                          .onSurface
+                      color: Theme.of(context).colorScheme.onSurface
                           .withValues(alpha: 0.45),
                     ),
                   ),
@@ -72,9 +71,7 @@ class TopMenuBar extends ConsumerWidget {
                     shortcutLabel,
                     style: TextStyle(
                       fontSize: 12,
-                      color: Theme.of(context)
-                          .colorScheme
-                          .onSurface
+                      color: Theme.of(context).colorScheme.onSurface
                           .withValues(alpha: 0.45),
                     ),
                   ),
@@ -84,15 +81,39 @@ class TopMenuBar extends ConsumerWidget {
     );
   }
 
+  static Future<bool> changeProject(
+    BuildContext context,
+    WidgetRef ref, {
+    bool create = false,
+    String? path,
+  }) async {
+    // Native menus can still fire over a device dialog on macOS.
+    bool available() =>
+        context.mounted && ModalRoute.of(context)?.isCurrent != false;
+    if (!available()) return false;
+    return ref
+        .read(projectStateProvider.notifier)
+        .changeProject(
+          create: create,
+          path: path,
+          confirm: () => _askUnsaved(context, ref),
+          canInstall: available,
+        );
+  }
+
   // ── Unsaved changes guard ──────────────────────────────────────────────────
-  static Future<bool> confirmUnsavedChanges(
+  static Future<bool> confirmExit(BuildContext context, WidgetRef ref) => ref
+      .read(projectStateProvider.notifier)
+      .confirmExit(() => _askUnsaved(context, ref));
+
+  static Future<UnsavedChoice?> _askUnsaved(
     BuildContext context,
     WidgetRef ref,
   ) async {
     final projectState = ref.read(projectStateProvider);
-    if (!projectState.isDirty) return true;
+    if (!projectState.isDirty) return UnsavedChoice.discard;
 
-    final result = await showDialog<String>(
+    return showDialog<UnsavedChoice>(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => AlertDialog(
@@ -102,25 +123,20 @@ class TopMenuBar extends ConsumerWidget {
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(ctx, 'cancel'),
+            onPressed: () => Navigator.pop(ctx, UnsavedChoice.cancel),
             child: const Text('Cancel'),
           ),
           TextButton(
-            onPressed: () => Navigator.pop(ctx, 'discard'),
+            onPressed: () => Navigator.pop(ctx, UnsavedChoice.discard),
             child: const Text('Discard'),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(ctx, 'save'),
+            onPressed: () => Navigator.pop(ctx, UnsavedChoice.save),
             child: const Text('Save'),
           ),
         ],
       ),
     );
-
-    if (result == 'save') {
-      return ref.read(projectStateProvider.notifier).saveProject();
-    }
-    return result == 'discard';
   }
 
   @override
@@ -133,8 +149,9 @@ class TopMenuBar extends ConsumerWidget {
     ref.watch(workspaceProvider);
     final wsNotifier = ref.read(workspaceProvider.notifier);
     final showLogs = ref.watch(appSettingsProvider.select((s) => s.showLogs));
-    final isMonitoringView =
-        ref.watch(appSettingsProvider.select((s) => s.isMonitoringView));
+    final isMonitoringView = ref.watch(
+      appSettingsProvider.select((s) => s.isMonitoringView),
+    );
     final settingsNotifier = ref.read(appSettingsProvider.notifier);
 
     return Row(
@@ -150,15 +167,13 @@ class TopMenuBar extends ConsumerWidget {
           children: [
             // ── File ──────────────────────────────────────────────────────
             SubmenuButton(
-
               menuChildren: [
                 _menuItem(
                   context,
                   label: 'New Project',
                   shortcutLabel: 'Ctrl+N',
                   onPressed: () async {
-                    if (!await confirmUnsavedChanges(context, ref)) return;
-                    notifier.newProject();
+                    await TopMenuBar.changeProject(context, ref, create: true);
                   },
                 ),
                 _menuItem(
@@ -166,14 +181,12 @@ class TopMenuBar extends ConsumerWidget {
                   label: 'Open Project',
                   shortcutLabel: 'Ctrl+O',
                   onPressed: () async {
-                    if (!await confirmUnsavedChanges(context, ref)) return;
-                    await notifier.pickAndOpenProject();
+                    await TopMenuBar.changeProject(context, ref);
                   },
                 ),
 
                 // Open Recent
                 SubmenuButton(
-    
                   menuChildren: recentProjects.isEmpty
                       ? [
                           const MenuItemButton(
@@ -185,13 +198,11 @@ class TopMenuBar extends ConsumerWidget {
                           ...recentProjects.map(
                             (path) => MenuItemButton(
                               onPressed: () async {
-                                if (!await confirmUnsavedChanges(
+                                await TopMenuBar.changeProject(
                                   context,
                                   ref,
-                                )) {
-                                  return;
-                                }
-                                await notifier.openProject(path);
+                                  path: path,
+                                );
                               },
                               child: Text(
                                 projectFileName(path),
@@ -230,7 +241,7 @@ class TopMenuBar extends ConsumerWidget {
                   label: 'Exit',
                   shortcutLabel: 'Ctrl+Q',
                   onPressed: () async {
-                    if (!await confirmUnsavedChanges(context, ref)) return;
+                    if (!await confirmExit(context, ref)) return;
                     windowManager.destroy();
                   },
                 ),
@@ -240,19 +251,22 @@ class TopMenuBar extends ConsumerWidget {
 
             // ── Edit ──────────────────────────────────────────────────────
             SubmenuButton(
-
               menuChildren: [
                 _menuItem(
                   context,
                   label: 'Undo',
                   shortcutLabel: 'Ctrl+Z',
-                  onPressed: wsNotifier.canUndo ? () => wsNotifier.undo() : null,
+                  onPressed: wsNotifier.canUndo
+                      ? () => wsNotifier.undo()
+                      : null,
                 ),
                 _menuItem(
                   context,
                   label: 'Redo',
                   shortcutLabel: 'Ctrl+Y',
-                  onPressed: wsNotifier.canRedo ? () => wsNotifier.redo() : null,
+                  onPressed: wsNotifier.canRedo
+                      ? () => wsNotifier.redo()
+                      : null,
                 ),
               ],
               child: const Text('Edit'),
@@ -340,9 +354,7 @@ class TopMenuBar extends ConsumerWidget {
                 MenuItemButton(
                   leadingIcon: SizedBox(
                     width: 16,
-                    child: showLogs
-                        ? const Icon(Icons.check, size: 14)
-                        : null,
+                    child: showLogs ? const Icon(Icons.check, size: 14) : null,
                   ),
                   onPressed: () => settingsNotifier.setShowLogs(!showLogs),
                   child: const Text('Show Logs'),

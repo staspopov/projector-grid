@@ -66,6 +66,24 @@ class _ProjectorWorkspaceState extends ConsumerState<ProjectorWorkspace>
   final ScrollController _verticalController = ScrollController();
   final ScrollController _horizontalController = ScrollController();
 
+  String? _draggedId;
+
+  void _clearDrag() {
+    _draggedId = null;
+    _panStartPositions = null;
+    _panTotalDelta = Offset.zero;
+  }
+
+  // Keep the last visible positions as one undoable edit on interruption.
+  void _finishDrag({bool snap = false}) {
+    final id = _draggedId;
+    if (id == null) return;
+    final notifier = ref.read(workspaceProvider.notifier);
+    setState(_clearDrag);
+    if (snap) notifier.snapNodeToGrid(id);
+    notifier.endMove();
+  }
+
   Offset _panTotalDelta = Offset.zero;
   Map<String, Offset>? _panStartPositions;
 
@@ -100,6 +118,7 @@ class _ProjectorWorkspaceState extends ConsumerState<ProjectorWorkspace>
   // resume clears any stale modifier-key state as soon as the window refocuses.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) _finishDrag();
     if (state == AppLifecycleState.resumed && _isMultiSelect) {
       setState(() => _isMultiSelect = false);
     }
@@ -313,6 +332,10 @@ class _ProjectorWorkspaceState extends ConsumerState<ProjectorWorkspace>
   Widget build(BuildContext context) {
     final nodes = ref.watch(workspaceProvider);
     final notifier = ref.read(workspaceProvider.notifier);
+    ref.listen(workspaceProvider, (_, _) {
+      // Undo, deletion or a project change can end a move outside the gesture.
+      if (_draggedId != null && !notifier.isMoving) _clearDrag();
+    });
     final groups = notifier.groups;
     final groupMap = {for (var g in groups) g.id: g};
 
@@ -721,6 +744,7 @@ class _ProjectorWorkspaceState extends ConsumerState<ProjectorWorkspace>
                                               onPanUpdate: (details) {
                                                 if (_panStartPositions ==
                                                     null) {
+                                                  _draggedId = node.id;
                                                   notifier.saveBeforeMove();
                                                   final selectedIds = ref.read(
                                                     selectionProvider,
@@ -748,18 +772,15 @@ class _ProjectorWorkspaceState extends ConsumerState<ProjectorWorkspace>
                                                       _panStartPositions!,
                                                     );
                                               },
-                                              onPanEnd: (details) {
-                                                // Clear drag tracking before the
-                                                // snap so the resulting rebuild
-                                                // sees isDragging=false and
-                                                // animates the snap correction
-                                                // instead of jumping instantly.
-                                                _panStartPositions = null;
-                                                _panTotalDelta = Offset.zero;
-                                                notifier.snapNodeToGrid(
-                                                  node.id,
-                                                );
-                                                notifier.endMove();
+                                              onPanEnd: (_) {
+                                                if (_draggedId == node.id) {
+                                                  _finishDrag(snap: true);
+                                                }
+                                              },
+                                              onPanCancel: () {
+                                                if (_draggedId == node.id) {
+                                                  _finishDrag();
+                                                }
                                               },
                                               onEdit: () {
                                                 showDialog(
@@ -866,6 +887,10 @@ class _ProjectorWorkspaceState extends ConsumerState<ProjectorWorkspace>
                                                           title: 'Color correction',
                                                         )
                                                       : ColorCorrectionDialog(
+                                                          service: notifier
+                                                              .panasonicControls(
+                                                                node,
+                                                              ),
                                                           node: node,
                                                         ),
                                                 );
@@ -883,6 +908,10 @@ class _ProjectorWorkspaceState extends ConsumerState<ProjectorWorkspace>
                                                           title: 'Laser / brightness',
                                                         )
                                                       : BrightnessControlDialog(
+                                                          service: notifier
+                                                              .panasonicControls(
+                                                                node,
+                                                              ),
                                                           node: node,
                                                         ),
                                                 );
@@ -900,6 +929,10 @@ class _ProjectorWorkspaceState extends ConsumerState<ProjectorWorkspace>
                                                           title: 'Geometry',
                                                         )
                                                       : GeometryCorrectionDialog(
+                                                          service: notifier
+                                                              .panasonicControls(
+                                                                node,
+                                                              ),
                                                           node: node,
                                                         ),
                                                 );

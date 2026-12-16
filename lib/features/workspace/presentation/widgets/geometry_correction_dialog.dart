@@ -76,7 +76,13 @@ class _CurvedState {
 class GeometryCorrectionDialog extends StatefulWidget {
   final ProjectorNode node;
 
-  const GeometryCorrectionDialog({super.key, required this.node});
+  final PanasonicProtocolService service;
+
+  const GeometryCorrectionDialog({
+    super.key,
+    required this.node,
+    required this.service,
+  });
 
   @override
   State<GeometryCorrectionDialog> createState() =>
@@ -84,7 +90,7 @@ class GeometryCorrectionDialog extends StatefulWidget {
 }
 
 class _GeometryCorrectionDialogState extends State<GeometryCorrectionDialog> {
-  final _service = PanasonicProtocolService();
+  late final _service = widget.service;
 
   bool _loading = true;
   bool _modeLoading = false;

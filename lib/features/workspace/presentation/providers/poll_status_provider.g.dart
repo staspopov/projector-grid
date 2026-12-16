@@ -11,6 +11,7 @@ part of 'poll_status_provider.dart';
 /// Tracks poll-cycle timing/progress. Pure UI feedback — deliberately kept
 /// outside [WorkspaceNotifier]'s node-list state so it isn't captured in
 /// undo/redo snapshots or project-file serialization.
+// An Open can start the first poll before the status bar is mounted.
 
 @ProviderFor(PollStatusNotifier)
 final pollStatusProvider = PollStatusNotifierProvider._();
@@ -18,18 +19,20 @@ final pollStatusProvider = PollStatusNotifierProvider._();
 /// Tracks poll-cycle timing/progress. Pure UI feedback — deliberately kept
 /// outside [WorkspaceNotifier]'s node-list state so it isn't captured in
 /// undo/redo snapshots or project-file serialization.
+// An Open can start the first poll before the status bar is mounted.
 final class PollStatusNotifierProvider
     extends $NotifierProvider<PollStatusNotifier, PollStatus> {
   /// Tracks poll-cycle timing/progress. Pure UI feedback — deliberately kept
   /// outside [WorkspaceNotifier]'s node-list state so it isn't captured in
   /// undo/redo snapshots or project-file serialization.
+  // An Open can start the first poll before the status bar is mounted.
   PollStatusNotifierProvider._()
     : super(
         from: null,
         argument: null,
         retry: null,
         name: r'pollStatusProvider',
-        isAutoDispose: true,
+        isAutoDispose: false,
         dependencies: null,
         $allTransitiveDependencies: null,
       );
@@ -51,11 +54,12 @@ final class PollStatusNotifierProvider
 }
 
 String _$pollStatusNotifierHash() =>
-    r'6a5773d1678b465ca1ad42533722822463666011';
+    r'163449d7111c911153596aba9bd466570d1663b9';
 
 /// Tracks poll-cycle timing/progress. Pure UI feedback — deliberately kept
 /// outside [WorkspaceNotifier]'s node-list state so it isn't captured in
 /// undo/redo snapshots or project-file serialization.
+// An Open can start the first poll before the status bar is mounted.
 
 abstract class _$PollStatusNotifier extends $Notifier<PollStatus> {
   PollStatus build();

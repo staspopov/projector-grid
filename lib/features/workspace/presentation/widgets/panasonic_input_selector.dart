@@ -32,7 +32,15 @@ class _PanasonicInputSelectorState
 
   List<Object> _endpoints(List<ProjectorNode> nodes) => [
     for (final n in nodes)
-      (n.id, n.name, n.ipAddress, n.port, n.login, n.password, _online(n)),
+      (
+        n.id,
+        n.effectiveModel,
+        n.ipAddress,
+        n.port,
+        n.login,
+        n.password,
+        _online(n),
+      ),
   ];
 
   @override
@@ -53,6 +61,7 @@ class _PanasonicInputSelectorState
     final generation = ++_generation;
     final nodes = widget.nodes.where(_online).toList();
     final api = ref.read(workspaceProvider.notifier);
+    final session = api.sessionId;
     setState(() {
       _loading = true;
       _switching = false;
@@ -68,7 +77,9 @@ class _PanasonicInputSelectorState
           return (node.id, reply);
         }),
       );
-      if (!mounted || generation != _generation) return;
+      if (!mounted || generation != _generation || api.sessionId != session) {
+        return;
+      }
       for (final (id, reply) in replies) {
         if (reply != null) ports[id] = reply;
       }
@@ -91,7 +102,7 @@ class _PanasonicInputSelectorState
                 ? input.groupKey == first.groupKey
                 : !first.named &&
                       !input.named &&
-                      firstNode.name == node.name &&
+                      firstNode.effectiveModel == node.effectiveModel &&
                       input.id == first.id,
           )
           .toList();

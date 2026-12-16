@@ -48,6 +48,7 @@ class _ChristieControlBarState extends ConsumerState<ChristieControlBar> {
   String? _message;
   String? _groupFailure;
   int _generation = 0;
+  late final int _session;
   Timer? _selectionLoad;
   bool _motionInFlight = false;
   bool _loading = false;
@@ -78,6 +79,7 @@ class _ChristieControlBarState extends ConsumerState<ChristieControlBar> {
   @override
   void initState() {
     super.initState();
+    _session = ref.read(workspaceProvider.notifier).sessionId;
     _load();
   }
 
@@ -116,6 +118,7 @@ class _ChristieControlBarState extends ConsumerState<ChristieControlBar> {
 
   Future<void> _load() async {
     _selectionLoad?.cancel();
+    if (ref.read(workspaceProvider.notifier).sessionId != _session) return;
     final generation = ++_generation;
     final node = _target;
     _controls.clear();
@@ -243,7 +246,8 @@ class _ChristieControlBarState extends ConsumerState<ChristieControlBar> {
         final notifier = ref.read(workspaceProvider.notifier);
         // Use a fresh position on each click, never a stale displayed position.
         final c = await notifier.readChristieControl(node, code);
-        if (c['value'] is! num ||
+        if (notifier.sessionId != _session ||
+            c['value'] is! num ||
             c['min'] is! num ||
             c['max'] is! num ||
             c['enabled'] != true) {

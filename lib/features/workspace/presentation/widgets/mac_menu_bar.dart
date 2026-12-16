@@ -34,8 +34,9 @@ class MacMenuBar extends ConsumerWidget {
     final projectNotifier = ref.read(projectStateProvider.notifier);
     final wsNotifier = ref.read(workspaceProvider.notifier);
     final showLogs = ref.watch(appSettingsProvider.select((s) => s.showLogs));
-    final isMonitoringView =
-        ref.watch(appSettingsProvider.select((s) => s.isMonitoringView));
+    final isMonitoringView = ref.watch(
+      appSettingsProvider.select((s) => s.isMonitoringView),
+    );
     final settingsNotifier = ref.read(appSettingsProvider.notifier);
 
     return PlatformMenuBar(
@@ -120,10 +121,7 @@ class MacMenuBar extends ConsumerWidget {
                   ),
                   onSelected: () async {
                     if (!context.mounted) return;
-                    if (!await TopMenuBar.confirmUnsavedChanges(context, ref)) {
-                      return;
-                    }
-                    projectNotifier.newProject();
+                    await TopMenuBar.changeProject(context, ref, create: true);
                   },
                 ),
                 PlatformMenuItem(
@@ -134,10 +132,7 @@ class MacMenuBar extends ConsumerWidget {
                   ),
                   onSelected: () async {
                     if (!context.mounted) return;
-                    if (!await TopMenuBar.confirmUnsavedChanges(context, ref)) {
-                      return;
-                    }
-                    await projectNotifier.pickAndOpenProject();
+                    await TopMenuBar.changeProject(context, ref);
                   },
                 ),
                 PlatformMenu(
@@ -155,13 +150,11 @@ class MacMenuBar extends ConsumerWidget {
                               label: projectFileName(path),
                               onSelected: () async {
                                 if (!context.mounted) return;
-                                if (!await TopMenuBar.confirmUnsavedChanges(
+                                await TopMenuBar.changeProject(
                                   context,
                                   ref,
-                                )) {
-                                  return;
-                                }
-                                await projectNotifier.openProject(path);
+                                  path: path,
+                                );
                               },
                             ),
                           ),
@@ -214,8 +207,9 @@ class MacMenuBar extends ConsumerWidget {
                     LogicalKeyboardKey.keyZ,
                     meta: true,
                   ),
-                  onSelected:
-                      wsNotifier.canUndo ? () => wsNotifier.undo() : null,
+                  onSelected: wsNotifier.canUndo
+                      ? () => wsNotifier.undo()
+                      : null,
                 ),
                 PlatformMenuItem(
                   label: 'Redo',
@@ -224,8 +218,9 @@ class MacMenuBar extends ConsumerWidget {
                     meta: true,
                     shift: true,
                   ),
-                  onSelected:
-                      wsNotifier.canRedo ? () => wsNotifier.redo() : null,
+                  onSelected: wsNotifier.canRedo
+                      ? () => wsNotifier.redo()
+                      : null,
                 ),
               ],
             ),

@@ -106,6 +106,9 @@ class _WorkspaceBodyState extends ConsumerState<_WorkspaceBody> {
     final isMonitoringView = ref.watch(
       appSettingsProvider.select((s) => s.isMonitoringView),
     );
+    final sessionId = ref.watch(
+      projectStateProvider.select((s) => s.sessionId),
+    );
     final showLogs = ref.watch(appSettingsProvider.select((s) => s.showLogs));
 
     ref.listen(
@@ -134,10 +137,12 @@ class _WorkspaceBodyState extends ConsumerState<_WorkspaceBody> {
                 children: [
                   FocusScope(
                     node: _controlsScopeNode,
-                    child: const Row(
+                    child: Row(
                       children: [
-                        Expanded(child: ProjectorWorkspace()),
-                        ControlBar(),
+                        Expanded(
+                          child: ProjectorWorkspace(key: ValueKey(sessionId)),
+                        ),
+                        ControlBar(key: ValueKey(sessionId)),
                       ],
                     ),
                   ),
@@ -187,7 +192,7 @@ class _MainWorkspaceScreenState extends ConsumerState<MainWorkspaceScreen>
   Future<bool> _handleQuitChannelCall(MethodCall call) async {
     if (call.method != 'confirmQuit') return true;
     if (!mounted) return true;
-    return TopMenuBar.confirmUnsavedChanges(context, ref);
+    return TopMenuBar.confirmExit(context, ref);
   }
 
   /// `windowManager.destroy()` always calls `NSApp.terminate(nil)` under the
@@ -224,7 +229,7 @@ class _MainWorkspaceScreenState extends ConsumerState<MainWorkspaceScreen>
       windowManager.destroy();
       return;
     }
-    final canProceed = await TopMenuBar.confirmUnsavedChanges(context, ref);
+    final canProceed = await TopMenuBar.confirmExit(context, ref);
     if (canProceed) {
       await _markTerminationApproved();
       await windowManager.destroy();
@@ -233,7 +238,18 @@ class _MainWorkspaceScreenState extends ConsumerState<MainWorkspaceScreen>
 
   @override
   Widget build(BuildContext context) {
-    ref.listen(projectStateProvider, (_, next) => _updateWindowTitle(next));
+    ref.listen(projectStateProvider, (previous, next) {
+      _updateWindowTitle(next);
+      if (previous?.fileError != null &&
+          previous?.sessionId != next.sessionId) {
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      }
+      if (next.fileError case final message?) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(content: Text(message)));
+      }
+    });
 
     final projectNotifier = ref.read(projectStateProvider.notifier);
     final workspaceNotifier = ref.read(workspaceProvider.notifier);
@@ -297,19 +313,13 @@ class _MainWorkspaceScreenState extends ConsumerState<MainWorkspaceScreen>
           actions: {
             _NewProjectIntent: CallbackAction<_NewProjectIntent>(
               onInvoke: (_) async {
-                if (!await TopMenuBar.confirmUnsavedChanges(context, ref)) {
-                  return null;
-                }
-                projectNotifier.newProject();
+                await TopMenuBar.changeProject(context, ref, create: true);
                 return null;
               },
             ),
             _OpenProjectIntent: CallbackAction<_OpenProjectIntent>(
               onInvoke: (_) async {
-                if (!await TopMenuBar.confirmUnsavedChanges(context, ref)) {
-                  return null;
-                }
-                await projectNotifier.pickAndOpenProject();
+                await TopMenuBar.changeProject(context, ref);
                 return null;
               },
             ),
@@ -327,7 +337,7 @@ class _MainWorkspaceScreenState extends ConsumerState<MainWorkspaceScreen>
             ),
             _ExitIntent: CallbackAction<_ExitIntent>(
               onInvoke: (_) async {
-                if (!await TopMenuBar.confirmUnsavedChanges(context, ref)) {
+                if (!await TopMenuBar.confirmExit(context, ref)) {
                   return null;
                 }
                 await _markTerminationApproved();

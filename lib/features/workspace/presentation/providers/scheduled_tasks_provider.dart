@@ -11,6 +11,10 @@ part 'scheduled_tasks_provider.g.dart';
 
 @Riverpod(keepAlive: true)
 class ScheduledTasksNotifier extends _$ScheduledTasksNotifier {
+  ScheduledTasksNotifier({DateTime Function()? clock})
+    : _clock = clock ?? DateTime.now;
+
+  final DateTime Function() _clock;
   Timer? _schedulerTimer;
 
   @override
@@ -26,9 +30,14 @@ class ScheduledTasksNotifier extends _$ScheduledTasksNotifier {
   }
 
   void _scheduleNextTick() {
-    final now = DateTime.now();
-    final nextMinute = DateTime(now.year, now.month, now.day, now.hour, now.minute)
-        .add(const Duration(minutes: 1));
+    final now = _clock();
+    final nextMinute = DateTime(
+      now.year,
+      now.month,
+      now.day,
+      now.hour,
+      now.minute,
+    ).add(const Duration(minutes: 1));
     _schedulerTimer = Timer(nextMinute.difference(now), () {
       _scheduleNextTick();
       _checkAndExecuteTasks();
@@ -36,11 +45,15 @@ class ScheduledTasksNotifier extends _$ScheduledTasksNotifier {
   }
 
   Future<void> _checkAndExecuteTasks() async {
-    final now = DateTime.now();
+    final now = _clock();
+    if (state.isEmpty) return;
+    final workspace = ref.read(workspaceProvider.notifier);
+    final session = workspace.sessionId;
     for (final task in List<ScheduledTask>.from(state)) {
       if (!task.enabled) continue;
       if (!_isDue(task, now)) continue;
       await _execute(task, now);
+      if (!ref.mounted || workspace.sessionId != session) return;
     }
   }
 
@@ -63,7 +76,9 @@ class ScheduledTasksNotifier extends _$ScheduledTasksNotifier {
             task.weekdays!.isEmpty) {
           return false;
         }
-        if (!task.weekdays!.contains(now.weekday)) { return false; }
+        if (!task.weekdays!.contains(now.weekday)) {
+          return false;
+        }
         final (wh, wm) = _parseTime(task.timeOfDay!);
         return now.hour == wh &&
             now.minute == wm &&
@@ -87,7 +102,7 @@ class ScheduledTasksNotifier extends _$ScheduledTasksNotifier {
 
   Future<void> _execute(ScheduledTask task, DateTime now) async {
     final wsNotifier = ref.read(workspaceProvider.notifier);
-    final logNotifier = ref.read(eventLogProvider.notifier);
+    final session = wsNotifier.sessionId;
 
     if (task.target == ScheduleTarget.all) {
       await wsNotifier.sendCommandToAll(task.command);
@@ -95,12 +110,16 @@ class ScheduledTasksNotifier extends _$ScheduledTasksNotifier {
       await wsNotifier.sendCommandToGroup(task.targetGroupId!, task.command);
     }
 
-    logNotifier.log(LogEvent(
-      severity: LogSeverity.info,
-      type: LogEventType.command,
-      message:
-          '[Scheduler] "${task.name}"',
-    ));
+    if (!ref.mounted || wsNotifier.sessionId != session) return;
+    ref
+        .read(eventLogProvider.notifier)
+        .log(
+          LogEvent(
+            severity: LogSeverity.info,
+            type: LogEventType.command,
+            message: '[Scheduler] "${task.name}"',
+          ),
+        );
 
     state = state.map((t) {
       if (t.id != task.id) return t;
@@ -114,6 +133,8 @@ class ScheduledTasksNotifier extends _$ScheduledTasksNotifier {
   // ── CRUD ───────────────────────────────────────────────────────────────────
 
   void loadTasks(List<ScheduledTask> tasks) {
+    // The minute timer belongs to the application. Only an in-flight pass
+    // captures old tasks, and is fenced by the workspace session.
     state = tasks;
   }
 

@@ -32,6 +32,7 @@ class PanasonicReadback extends ConsumerStatefulWidget {
 }
 
 class _PanasonicReadbackState extends ConsumerState<PanasonicReadback> {
+  late final int _session;
   Timer? _timer;
   Future<void>? _reading;
   Map<String, Map<String, String?>> _readings = {};
@@ -44,6 +45,7 @@ class _PanasonicReadbackState extends ConsumerState<PanasonicReadback> {
   @override
   void initState() {
     super.initState();
+    _session = ref.read(workspaceProvider.notifier).sessionId;
     _refresh();
   }
 
@@ -66,7 +68,12 @@ class _PanasonicReadbackState extends ConsumerState<PanasonicReadback> {
     _timer?.cancel();
     final generation = _generation;
     await _reading;
-    if (!mounted || generation != _generation || _sending) return;
+    if (!mounted ||
+        generation != _generation ||
+        _sending ||
+        ref.read(workspaceProvider.notifier).sessionId != _session) {
+      return;
+    }
     if (_reading != null) return;
 
     final pending = _read(generation);
@@ -92,7 +99,11 @@ class _PanasonicReadbackState extends ConsumerState<PanasonicReadback> {
         nodes.skip(start).take(parallel).map((node) async {
           final values = <String, String?>{};
           for (final query in queries) {
-            if (!mounted || generation != _generation) break;
+            if (!mounted ||
+                generation != _generation ||
+                api.sessionId != _session) {
+              break;
+            }
             try {
               values[query] = await api.readPanasonicSetting(node, query);
             } on Exception {
@@ -102,7 +113,9 @@ class _PanasonicReadbackState extends ConsumerState<PanasonicReadback> {
           return MapEntry(node.id, values);
         }),
       );
-      if (!mounted || generation != _generation) return;
+      if (!mounted || generation != _generation || api.sessionId != _session) {
+        return;
+      }
       readings.addEntries(replies);
     }
     final changed =
@@ -128,7 +141,9 @@ class _PanasonicReadbackState extends ConsumerState<PanasonicReadback> {
     setState(() => _sending = true);
     try {
       await _reading;
-      if (!mounted || generation != _generation) return;
+      if (!mounted || generation != _generation || api.sessionId != _session) {
+        return;
+      }
       await Future.wait(
         grouped.entries.map(
           (entry) => api.sendCommandToConfirmedNodes(entry.value, entry.key),

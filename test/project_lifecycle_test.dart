@@ -7,6 +7,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:projector_grid/app/app.dart';
+import 'package:projector_grid/core/services/app_config_dir.dart';
+import 'package:projector_grid/features/workspace/presentation/providers/app_settings_provider.dart';
+import 'package:projector_grid/features/workspace/presentation/widgets/preferences_dialog.dart';
 import 'package:projector_grid/features/workspace/domain/projector_node.dart';
 import 'package:projector_grid/features/workspace/presentation/providers/event_log_provider.dart';
 import 'package:projector_grid/features/workspace/presentation/providers/project_provider.dart';
@@ -101,6 +104,9 @@ class _ProbedFile implements File {
 }
 
 class _CancelledDialogs extends ProjectStateNotifier {
+  String? openPath;
+  final reads = <String>[];
+  bool syncRead = false;
   int openAttempts = 0;
   int saveAsAttempts = 0;
   String? savePath;
@@ -109,13 +115,17 @@ class _CancelledDialogs extends ProjectStateNotifier {
   bool pickerError = false;
   Completer<String>? readGate;
   @override
-  Future<String> readProjectFile(String path) =>
-      readGate?.future ?? super.readProjectFile(path);
+  Future<String> readProjectFile(String path) async {
+    reads.add(path);
+    if (readGate != null) return readGate!.future;
+    if (syncRead) return File(path).readAsStringSync();
+    return super.readProjectFile(path);
+  }
 
   @override
   Future<String?> pickProjectPath() async {
     openAttempts++;
-    return null;
+    return openPath;
   }
 
   @override
@@ -142,6 +152,9 @@ class _OfflineWorkspace extends WorkspaceNotifier {
 
   @override
   void startMonitoring() {}
+
+  @override
+  void setPollingInterval(int seconds) {}
 
   @override
   Future<void> refreshAll() async {
@@ -860,6 +873,216 @@ void main() {
     );
     await tester.pump();
   }
+
+  group('startup', () {
+    late File config;
+    void pin(Object enabled, Object path) {
+      config.writeAsStringSync(
+        jsonEncode({
+          'openProjectOnStartup': enabled,
+          'startupProjectPath': path,
+          'pollingIntervalSeconds': 37,
+        }),
+      );
+      container.invalidate(appSettingsProvider);
+    }
+
+    setUp(() {
+      config = File(appConfigFilePath('app_settings.json'));
+      controller.syncRead = true;
+      addTearDown(() {
+        if (config.existsSync()) config.deleteSync();
+      });
+    });
+
+    for (final mode in ['clean', 'legacy', 'disabled', 'bad flag']) {
+      testWidgets('$mode shows Projects without reads', (tester) async {
+        if (mode == 'legacy') {
+          config.writeAsStringSync('{"pollingIntervalSeconds":37}');
+          container.invalidate(appSettingsProvider);
+        } else if (mode != 'clean') {
+          pin(mode == 'disabled' ? false : 'yes', a.path);
+        }
+        await showApp(tester);
+        expect(find.text('New Project'), findsOneWidget);
+        expect(controller.reads, isEmpty);
+        final settings = container.read(appSettingsProvider);
+        expect(settings.openProjectOnStartup, false);
+        if (mode != 'clean') expect(settings.pollingIntervalSeconds, 37);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    }
+
+    test(
+      'real settings survive a new container, Save As and clearing Recent',
+      () async {
+        final settings = container.read(appSettingsProvider.notifier);
+        expect(settings.setStartupProject(true, a.path), true);
+        await controller.openProject(a.path);
+        controller.savePath = b.path;
+        expect(await controller.saveProjectAs(), true);
+        controller.clearRecentProjects();
+        expect(b.readAsStringSync(), isNot(contains('startupProjectPath')));
+        final fresh = ProviderContainer();
+        addTearDown(fresh.dispose);
+        expect(fresh.read(appSettingsProvider).startupProjectPath, a.path);
+        expect(fresh.read(appSettingsProvider).openProjectOnStartup, true);
+      },
+    );
+
+    testWidgets('Preferences stages selection and preserves it on cancel', (
+      tester,
+    ) async {
+      await showApp(tester);
+      await tester.tap(find.text('New Project'));
+      await tester.pumpAndSettle();
+      showDialog<void>(
+        context: tester.element(find.byType(ProjectorWorkspace)),
+        builder: (_) => const PreferencesDialog(),
+      );
+      await tester.pumpAndSettle();
+      final toggle = find.text('Open project on startup');
+      Future<void> tap(Finder f) async {
+        await tester.ensureVisible(f);
+        await tester.tap(f);
+        await tester.pumpAndSettle();
+      }
+
+      await tap(toggle);
+      expect(
+        tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+        false,
+      );
+      controller.openPath = a.path;
+      await tap(toggle);
+      controller.openPath = null;
+      await tap(find.text('Browse…'));
+      await tap(toggle);
+      await tap(toggle);
+      expect(controller.openAttempts, 3);
+      expect(find.byTooltip(a.path), findsOneWidget);
+      expect(controller.reads, isEmpty);
+      final save = find.widgetWithText(FilledButton, 'Save');
+      // Block the isolated settings file, then let the user retry.
+      final blocker = Directory(config.path)..createSync();
+      try {
+        await tap(save);
+        expect(
+          find.textContaining('Could not save startup project'),
+          findsOneWidget,
+        );
+        expect(container.read(appSettingsProvider).openProjectOnStartup, false);
+        expect(container.read(appSettingsProvider).startupProjectPath, isEmpty);
+      } finally {
+        blocker.deleteSync();
+      }
+      await tap(save);
+      expect(container.read(appSettingsProvider).startupProjectPath, a.path);
+      expect(container.read(appSettingsProvider).openProjectOnStartup, true);
+      expect(current().currentFilePath, isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    test('disable and re-enable keep the path across sessions', () {
+      pin(true, a.path);
+      expect(
+        container
+            .read(appSettingsProvider.notifier)
+            .setStartupProject(false, a.path),
+        true,
+      );
+      final fresh = ProviderContainer();
+      addTearDown(fresh.dispose);
+      final stored = fresh.read(appSettingsProvider);
+      expect(stored.openProjectOnStartup, false);
+      expect(stored.startupProjectPath, a.path);
+      expect(
+        fresh
+            .read(appSettingsProvider.notifier)
+            .setStartupProject(true, stored.startupProjectPath),
+        true,
+      );
+      expect(
+        jsonDecode(config.readAsStringSync())['openProjectOnStartup'],
+        true,
+      );
+      expect(AppSettings.isLocalProject('relative.pgrid'), false);
+      expect(AppSettings.isLocalProject('//server/file.pgrid'), false);
+    });
+
+    testWidgets('pinned A wins over Recent B and opens just once', (
+      tester,
+    ) async {
+      final local = a.renameSync('${a.parent.path}/Зал один.pgrid');
+      pin(true, local.path);
+      await controller.openProject(b.path);
+      controller.reads.clear();
+      workspace.refreshes.clear();
+      await showApp(tester);
+      await tester.pumpAndSettle();
+      expect(current().currentFilePath, local.path);
+      expect(current().isDirty, false);
+      expect(titles.last, contains('Зал один.pgrid'));
+      expect(current().recentProjects.first, local.path);
+      expect(workspace.refreshes, hasLength(1));
+      await tester.tap(find.byTooltip('Projects'));
+      container
+          .read(appSettingsProvider.notifier)
+          .setThemeMode(ThemeMode.light);
+      await tester.pumpAndSettle();
+      expect(find.text('Recent Projects'), findsOneWidget);
+      expect(controller.reads, [local.path]);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('pending startup excludes manual transitions', (tester) async {
+      pin(true, a.path);
+      controller.readGate = Completer<String>();
+      await showApp(tester);
+      expect(controller.newProject(), false);
+      expect(await controller.openProject(b.path), false);
+      controller.readGate!.complete(a.readAsStringSync());
+      await tester.pumpAndSettle();
+      expect(current().currentFilePath, a.path);
+      expect(workspace.refreshes, hasLength(1));
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    for (final failure in ['missing', 'broken', 'invalid']) {
+      testWidgets('$failure shows Projects and permits manual Open', (
+        tester,
+      ) async {
+        pin(true, failure == 'invalid' ? 42 : a.path);
+        if (failure == 'missing') a.deleteSync();
+        if (failure == 'broken') a.writeAsStringSync('{"password":"secret"');
+        final original = config.readAsStringSync();
+        await showApp(tester);
+        await tester.pumpAndSettle();
+        expect(find.text('New Project'), findsOneWidget);
+        expect(find.textContaining('Failed to open project'), findsOneWidget);
+        expect(find.textContaining('secret'), findsNothing);
+        expect(workspace.refreshes, isEmpty);
+        expect(current().sessionId, 0);
+        expect(controller.reads, failure == 'invalid' ? isEmpty : [a.path]);
+        expect(container.read(appSettingsProvider).pollingIntervalSeconds, 37);
+        controller.openPath = b.path;
+        await tester.tap(find.text('Open File…'));
+        await tester.pumpAndSettle();
+        expect(current().currentFilePath, b.path);
+        expect(config.readAsStringSync(), original);
+        await tester.pumpWidget(const SizedBox.shrink());
+        if (failure == 'missing') {
+          a.writeAsStringSync(jsonEncode(project('A')));
+          container.invalidate(appSettingsProvider);
+          await showApp(tester);
+          await tester.pumpAndSettle();
+          expect(current().currentFilePath, a.path);
+          expect(controller.reads, [a.path, b.path, a.path]);
+          await tester.pumpWidget(const SizedBox.shrink());
+        }
+      });
+    }
+  });
 
   testWidgets('failed Recent reopen shows a safe error and stays in Projects', (
     tester,

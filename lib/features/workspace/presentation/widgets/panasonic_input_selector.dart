@@ -32,7 +32,15 @@ class _PanasonicInputSelectorState
 
   List<Object> _endpoints(List<ProjectorNode> nodes) => [
     for (final n in nodes)
-      (n.id, n.name, n.ipAddress, n.port, n.login, n.password, _online(n)),
+      (
+        n.id,
+        n.effectiveModel,
+        n.ipAddress,
+        n.port,
+        n.login,
+        n.password,
+        _online(n),
+      ),
   ];
 
   @override
@@ -94,7 +102,7 @@ class _PanasonicInputSelectorState
                 ? input.groupKey == first.groupKey
                 : !first.named &&
                       !input.named &&
-                      firstNode.name == node.name &&
+                      firstNode.effectiveModel == node.effectiveModel &&
                       input.id == first.id,
           )
           .toList();

@@ -304,10 +304,10 @@ class _MonitoringTableState extends ConsumerState<MonitoringTable> {
     if (node.isPanasonicLaser) return const Text('Laser');
     if (node.brand == ProjectorBrand.christie) {
       return Text(
-        node.name.toLowerCase().contains('boxer')
+        node.effectiveModel.toLowerCase().contains('boxer')
             ? 'Lamps'
-            : (node.name.toLowerCase().contains('griffyn') ||
-                  node.name.toLowerCase().contains('rgb'))
+            : (node.effectiveModel.toLowerCase().contains('griffyn') ||
+                  node.effectiveModel.toLowerCase().contains('rgb'))
             ? 'Laser'
             : '—',
       );

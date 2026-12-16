@@ -366,7 +366,8 @@ class _ControlBarState extends ConsumerState<ControlBar> {
     );
 
     final lensTypes = {
-      for (final node in nodes) node.id: panasonicLensTypes(node.name),
+      for (final node in nodes)
+        node.id: panasonicLensTypes(node.effectiveModel),
     };
     return ListView(
       padding: const EdgeInsets.all(_spacingMd),
@@ -471,8 +472,9 @@ class _ControlBarState extends ConsumerState<ControlBar> {
       final available = _testPatternOptions.keys.where((command) {
         final code = command.substring(4);
         return nodes.every(
-          (node) => (documentedPanasonicPatterns(node.name) ?? fallback)
-              .contains(code),
+          (node) =>
+              (documentedPanasonicPatterns(node.effectiveModel) ?? fallback)
+                  .contains(code),
         );
       }).toSet();
       final order = [
@@ -548,7 +550,9 @@ class _ControlBarState extends ConsumerState<ControlBar> {
         final backCommands = {
           for (final node in nodes)
             node.id: {
-              for (final option in panasonicBackColors(node.name).entries)
+              for (final option in panasonicBackColors(
+                node.effectiveModel,
+              ).entries)
                 'OBC:${option.key}': option.value,
             },
         };

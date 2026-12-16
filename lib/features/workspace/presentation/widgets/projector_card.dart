@@ -66,7 +66,7 @@ class _ProjectorCardState extends ConsumerState<ProjectorCard> {
       return const Text('LASER', style: TextStyle(fontSize: 10));
     }
     if (node.brand == ProjectorBrand.christie) {
-      final model = node.name.toLowerCase();
+      final model = node.effectiveModel.toLowerCase();
       return Text(
         model.contains('boxer')
             ? 'LAMPS'
@@ -440,13 +440,16 @@ class _ProjectorCardState extends ConsumerState<ProjectorCard> {
                             horizontal: 8.0,
                             vertical: 4.0,
                           ),
-                          child: Text(
-                            node.name,
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              fontWeight: FontWeight.bold,
+                          child: Tooltip(
+                            message: node.effectiveModel,
+                            child: Text(
+                              node.name,
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                fontWeight: FontWeight.bold,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
                         Padding(

@@ -32,10 +32,13 @@ enum ConnectionStatus {
 enum ProjectorBrand { panasonic, christie }
 
 extension ProjectorLightSource on ProjectorNode {
+  String get effectiveModel => modelName ?? name;
+
   bool get isRz21k =>
-      brand == ProjectorBrand.panasonic && isPanasonicRz21k(name);
+      brand == ProjectorBrand.panasonic && isPanasonicRz21k(effectiveModel);
   bool get isPanasonicLaser =>
-      brand == ProjectorBrand.panasonic && isPanasonicLaserModel(name);
+      brand == ProjectorBrand.panasonic &&
+      isPanasonicLaserModel(effectiveModel);
 }
 
 @freezed
@@ -43,6 +46,7 @@ abstract class ProjectorNode with _$ProjectorNode {
   const factory ProjectorNode({
     required String id,
     required String name,
+    String? modelName,
     required String ipAddress,
     @Default(ProjectorBrand.panasonic) ProjectorBrand brand,
     @Default(1024) int port,

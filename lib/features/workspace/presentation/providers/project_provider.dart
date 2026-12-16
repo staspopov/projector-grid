@@ -60,47 +60,31 @@ class ProjectStateNotifier extends _$ProjectStateNotifier {
 
     ref.listen(workspaceProvider, (previous, next) {
       if (_suppressDirty || previous == null) return;
-      if (_configurableStateChanged(previous, next)) {
-        if (_switching) _editedDuringSwitch = true;
-        state = state.copyWith(isDirty: true);
-      }
+      final revision = ref.read(workspaceProvider.notifier).revision;
+      if (_observedRevision == revision) return;
+      _observedRevision = revision;
+      _edited();
     });
 
     ref.listen<List<ScheduledTask>>(scheduledTasksProvider, (previous, next) {
       if (_suppressDirty || previous == null) return;
-      if (_taskConfigChanged(previous, next)) {
-        if (_switching) _editedDuringSwitch = true;
-        state = state.copyWith(isDirty: true);
-      }
+      if (_taskConfigChanged(previous, next)) _edited();
     });
 
     return ProjectState(recentProjects: recentProjects);
   }
 
-  // ── Dirty tracking ────────────────────────────────────────────────────────
+  int _observedRevision = 0;
+  int _savedRevision = 0;
+  List<ScheduledTask> _savedTasks = const [];
 
-  bool _configurableStateChanged(
-    List<ProjectorNode> prev,
-    List<ProjectorNode> next,
-  ) {
-    if (prev.length != next.length) return true;
-    final prevMap = {for (final n in prev) n.id: n};
-    for (final node in next) {
-      final p = prevMap[node.id];
-      if (p == null) return true;
-      if (p.name != node.name ||
-          p.ipAddress != node.ipAddress ||
-          p.brand != node.brand ||
-          p.port != node.port ||
-          p.login != node.login ||
-          p.password != node.password ||
-          p.x != node.x ||
-          p.y != node.y ||
-          p.groupId != node.groupId) {
-        return true;
-      }
-    }
-    return false;
+  bool get _dirty =>
+      _observedRevision != _savedRevision ||
+      _taskConfigChanged(_savedTasks, ref.read(scheduledTasksProvider));
+
+  void _edited() {
+    if (_switching) _editedDuringSwitch = true;
+    state = state.copyWith(isDirty: _dirty);
   }
 
   bool _taskConfigChanged(List<ScheduledTask> prev, List<ScheduledTask> next) {
@@ -174,7 +158,7 @@ class ProjectStateNotifier extends _$ProjectStateNotifier {
         if (!ref.mounted || canInstall?.call() == false) return false;
         if (_editedDuringSwitch || !_listsEqual(groups, workspace.groups)) {
           state = state.copyWith(
-            isDirty: true,
+            isDirty: _dirty,
             openError: 'Project changed while waiting. Please try again.',
           );
           return false;
@@ -207,6 +191,8 @@ class ProjectStateNotifier extends _$ProjectStateNotifier {
     _suppressDirty = true;
     try {
       workspace.replaceProject(nodes, groups);
+      _observedRevision = _savedRevision = workspace.revision;
+      _savedTasks = List.of(tasks);
       ref.read(scheduledTasksProvider.notifier).loadTasks(tasks);
     } finally {
       _suppressDirty = previous;
@@ -292,13 +278,17 @@ class ProjectStateNotifier extends _$ProjectStateNotifier {
     return saveProjectAs();
   }
 
+  Future<String?> pickSavePath(String name) => showProjectSaveDialog(name);
+
   /// Always shows the save dialog regardless of current file path.
   Future<bool> saveProjectAs() async {
     final defaultName = state.currentFilePath != null
         ? _fileName(state.currentFilePath!)
         : 'project.pgrid';
 
-    final path = await showProjectSaveDialog(defaultName);
+    final session = state.sessionId;
+    final path = await pickSavePath(defaultName);
+    if (!ref.mounted || state.sessionId != session) return false;
     if (path == null) return false;
     final filePath = path.endsWith('.pgrid') ? path : '$path.pgrid';
     return _writeToFile(filePath);
@@ -397,9 +387,11 @@ if (\$r -eq 'OK') { Write-Output \$dialog.FileName }
   Future<bool> _writeToFile(String path) async {
     try {
       final wsNotifier = ref.read(workspaceProvider.notifier);
+      final session = wsNotifier.sessionId;
+      final revision = wsNotifier.revision;
       final nodes = ref.read(workspaceProvider);
       final groups = wsNotifier.groups;
-      final tasks = ref.read(scheduledTasksProvider);
+      final tasks = List.of(ref.read(scheduledTasksProvider));
       final json = jsonEncode({
         'version': 3,
         'groups': groups.map(_serializeGroup).toList(),
@@ -410,11 +402,14 @@ if (\$r -eq 'OK') { Write-Output \$dialog.FileName }
       final file = File(path);
       await file.parent.create(recursive: true);
       await file.writeAsString(json);
+      if (!ref.mounted || session != wsNotifier.sessionId) return false;
+      _savedRevision = revision;
+      _savedTasks = tasks;
 
       final updated = _addToRecent(path, state.recentProjects);
       state = state.copyWith(
         currentFilePath: path,
-        isDirty: false,
+        isDirty: _dirty,
         recentProjects: updated,
       );
       _saveRecentProjects(updated);

@@ -18,6 +18,7 @@ import 'package:projector_grid/features/workspace/presentation/widgets/projector
 class _CancelledDialogs extends ProjectStateNotifier {
   int openAttempts = 0;
   int saveAsAttempts = 0;
+  String? savePath;
 
   @override
   Future<String?> pickProjectPath() async {
@@ -26,9 +27,9 @@ class _CancelledDialogs extends ProjectStateNotifier {
   }
 
   @override
-  Future<bool> saveProjectAs() async {
+  Future<String?> pickSavePath(String name) async {
     saveAsAttempts++;
-    return false;
+    return savePath;
   }
 }
 
@@ -37,9 +38,9 @@ class _OfflineWorkspace extends WorkspaceNotifier {
   bool failInstall = false;
 
   @override
-  void setNodes(List<ProjectorNode> nodes) {
+  void setNodes(List<ProjectorNode> nodes, {bool initial = false}) {
     if (failInstall) throw StateError('installation failed');
-    super.setNodes(nodes);
+    super.setNodes(nodes, initial: initial);
   }
 
   final refreshes = <(String?, String, String, String)>[];
@@ -144,6 +145,150 @@ void main() {
     expect(current().isDirty, !save);
     expect(workspace.canUndo && workspace.canRedo, isTrue);
   }
+
+  test('saved revisions survive undo, redo and branching', () async {
+    await controller.openProject(a.path);
+    move();
+    move();
+    expect(await controller.saveProject(), true);
+    workspace.undo();
+    expect(current().isDirty, true);
+    workspace.redo();
+    expect(current().isDirty, false);
+    workspace.undo();
+    move();
+    expect(current().isDirty, true);
+    expect(workspace.canRedo, false);
+  });
+
+  test('empty group OSC and membership are undoable', () async {
+    await controller.openProject(a.path);
+    final g = workspace.groups.single.copyWith(id: 'empty');
+    workspace.addGroup(g);
+    expect(current().isDirty, true);
+    await controller.saveProject();
+    workspace.updateGroup(g.copyWith(oscAddress: '/test'));
+    expect(current().isDirty, true);
+    workspace.undo();
+    expect(workspace.groups.last, g);
+    expect(current().isDirty, false);
+    workspace.assignNodesToGroup(['same', 'second'], 'empty');
+    workspace.deleteGroup('empty');
+    workspace.undo();
+    expect(nodes().every((n) => n.groupId == 'empty'), true);
+    workspace.undo();
+    expect(current().isDirty, false);
+  });
+
+  test('group drag snaps once and empty actions preserve redo', () async {
+    await controller.openProject(a.path);
+    container.read(selectionProvider.notifier).set({'same', 'second'});
+    void drag(double dx) {
+      workspace.saveBeforeMove();
+      workspace.setNodePositionsFromDrag('same', Offset(dx, 0), {
+        for (final n in nodes()) n.id: Offset(n.x, n.y),
+      });
+      workspace.snapNodeToGrid('same');
+      workspace.endMove();
+    }
+
+    drag(17);
+    expect(nodes().map((n) => n.x), [40, 40]);
+    workspace.undo();
+    expect(nodes().map((n) => n.x), [20, 20]);
+    drag(3);
+    workspace.deleteSelected();
+    workspace.updateGroup(workspace.groups.single);
+    workspace.assignNodesToGroup(['same'], 'A');
+    expect(workspace.canRedo, true);
+    expect(workspace.canUndo, false);
+    expect(current().isDirty, false);
+  });
+
+  test('schedule changes outlive undo and ignore lastRunAt', () async {
+    await controller.openProject(a.path);
+    final tasks = container.read(scheduledTasksProvider.notifier);
+    final task = container.read(scheduledTasksProvider).single;
+    tasks.update(task.copyWith(lastRunAt: DateTime(2026)));
+    expect(current().isDirty, false);
+    move();
+    tasks.toggleEnabled(task.id);
+    workspace.undo();
+    expect(current().isDirty, true);
+    expect(workspace.canRedo, true);
+  });
+
+  test('save marks only its captured revision', () async {
+    await controller.openProject(a.path);
+    move();
+    final saving = controller.saveProject();
+    move();
+    expect(await saving, true);
+    expect(current().isDirty, true);
+    workspace.undo();
+    expect(current().isDirty, false);
+  });
+
+  test('history limit never reuses saved revision', () async {
+    await controller.openProject(a.path);
+    for (int i = 0; i < 55; i++) {
+      move();
+    }
+    int count = 0;
+    while (workspace.canUndo) {
+      workspace.undo();
+      count++;
+    }
+    expect(count, 50);
+    expect(current().isDirty, true);
+  });
+
+  test('Save As keeps redo and writes only v3 configuration', () async {
+    await controller.openProject(a.path);
+    move();
+    workspace.undo();
+    workspace.setNodes([
+      nodes().first.copyWith(modelName: 'Boxer', intakeTemp: '36'),
+      nodes().last,
+    ]);
+    controller.savePath = b.path;
+    expect(await controller.saveProjectAs(), true);
+    workspace.redo();
+    expect(current().isDirty, true);
+    workspace.undo();
+    expect(current().isDirty, false);
+    expect(nodes().first.modelName, 'Boxer');
+    expect(nodes().first.intakeTemp, '36');
+    final raw = b.readAsStringSync();
+    expect(raw, isNot(contains(RegExp('Boxer|intakeTemp|revision|modelName'))));
+    expect(jsonDecode(raw)['version'], 3);
+    expect(await controller.openProject(b.path), true);
+    expect(nodes().first.name, 'A');
+    expect(nodes().first.groupId, workspace.groups.single.id);
+    expect(container.read(scheduledTasksProvider).single.name, 'A');
+  });
+
+  test('a previous write cannot mark edits in New as saved', () async {
+    await controller.openProject(a.path);
+    final group = workspace.groups.single;
+    move();
+    final saving = controller.saveProject();
+    controller.newProject();
+    workspace.addGroup(group);
+    expect(await saving, false);
+    expect(current().currentFilePath, isNull);
+    expect(current().isDirty, true);
+  });
+
+  test('schedule changes during save survive undo', () async {
+    await controller.openProject(a.path);
+    final saving = controller.saveProject();
+    container.read(scheduledTasksProvider.notifier).toggleEnabled('A');
+    expect(await saving, true);
+    move();
+    workspace.undo();
+    expect(current().isDirty, true);
+  });
 
   void corruptTasks() {
     final data = project('B');
@@ -316,10 +461,16 @@ void main() {
     }
   });
 
+  final titles = <String>[];
   Future<void> showApp(WidgetTester tester) async {
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       const MethodChannel('window_manager'),
-      (call) async => true,
+      (call) async {
+        if (call.method == 'setTitle') {
+          titles.add(call.arguments['title'] as String);
+        }
+        return true;
+      },
     );
     tester.view.physicalSize = const Size(1920, 1080);
     tester.view.devicePixelRatio = 1;
@@ -404,6 +555,24 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets('window dirty marker follows undo and redo', (tester) async {
+    await showApp(tester);
+    await tester.tap(find.text('New Project'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => controller.openProject(a.path));
+    await tester.pumpAndSettle();
+    move();
+    await tester.pump();
+    expect(titles.last, contains('●'));
+    workspace.undo();
+    await tester.pump();
+    expect(titles.last, isNot(contains('●')));
+    workspace.redo();
+    await tester.pump();
+    expect(titles.last, contains('●'));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('canvas survives failure and resets on reopen and New', (
     tester,

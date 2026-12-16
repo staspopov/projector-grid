@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:projector_grid/core/services/panasonic_protocol_service.dart';
 import 'package:projector_grid/core/services/projector_probe_result.dart';
+import 'package:projector_grid/features/workspace/domain/christie_network.dart';
 import 'package:projector_grid/features/workspace/domain/projector_node.dart';
 import 'package:projector_grid/features/workspace/domain/projector_telemetry.dart';
 import 'package:projector_grid/features/workspace/domain/scheduled_task.dart';
@@ -17,6 +18,7 @@ import 'package:projector_grid/features/workspace/presentation/providers/event_l
 import 'package:projector_grid/features/workspace/presentation/providers/poll_status_provider.dart';
 import 'package:projector_grid/features/workspace/presentation/providers/project_provider.dart';
 import 'package:projector_grid/features/workspace/presentation/providers/scheduled_tasks_provider.dart';
+import 'package:projector_grid/features/workspace/presentation/providers/selection_provider.dart';
 import 'package:projector_grid/features/workspace/presentation/providers/workspace_provider.dart';
 
 class _Panasonic extends PanasonicDriver {
@@ -76,6 +78,23 @@ class _Panasonic extends PanasonicDriver {
 }
 
 class _Christie extends ChristieDriver {
+  int networkChanges = 0;
+  @override
+  Future<ChristieSettingsResult> changeNetwork(
+    ProjectorNode node,
+    ChristieNetworkSettings settings,
+  ) async {
+    networkChanges++;
+    return ChristieSettingsResult.accepted;
+  }
+
+  final probes = <String>[];
+  @override
+  Future<ProbeResult> probe(ProjectorNode node) async {
+    probes.add(node.ipAddress);
+    return ProbeResult.offline;
+  }
+
   bool disposed = false;
   final events = StreamController<ChristieSignalUpdate>.broadcast();
   @override
@@ -147,6 +166,152 @@ void _sessionTest(String name, Future<void> Function(WidgetTester, _Rig) body) {
 }
 
 void main() {
+  test('reported model takes priority over legacy labels', () {
+    final legacy = card().copyWith(name: 'PT-RZ21K');
+    expect(legacy.isRz21k, true);
+    expect(legacy.copyWith(modelName: 'PT-DZ21K').isPanasonicLaser, false);
+    expect(card().copyWith(modelName: 'PT-RZ21K').isPanasonicLaser, true);
+    expect(card().copyWith(name: 'My RZ21K screen').isRz21k, false);
+  });
+
+  _sessionTest('Christie signal preserves label and allows pending Open', (
+    tester,
+    r,
+  ) async {
+    final n = card().copyWith(brand: ProjectorBrand.christie, name: 'Boxer');
+    r.ws.setNodes([n]);
+    r.ws.saveBeforeMove();
+    r.ws.setNodePositionsFromDrag(n.id, const Offset(20, 0), {
+      n.id: Offset.zero,
+    });
+    r.ws.endMove();
+    final gate = Completer<bool>();
+    final dir = Directory.systemTemp.createTempSync('grid-signal-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = File('${dir.path}/next.pgrid')
+      ..writeAsStringSync('{"version":3,"nodes":[]}');
+    final opening = r.project.changeProject(
+      path: file.path,
+      confirm: () => gate.future,
+    );
+    r.christie.events.add(
+      ChristieSignalUpdate(
+        n,
+        const ProjectorTelemetry(modelName: 'Griffyn RGB', intakeTemp: '32'),
+      ),
+    );
+    r.christie.events.add(
+      ChristieSignalUpdate(n, const ProjectorTelemetry(intakeTemp: '33')),
+    );
+    await tester.pump();
+    expect(r.nodes.single.name, 'Boxer');
+    expect(r.nodes.single.effectiveModel, 'Griffyn RGB');
+    gate.complete(true);
+    await tester.pump();
+    expect(await opening, true);
+    expect(r.nodes, isEmpty);
+  });
+
+  _sessionTest('fresh Christie readings survive undo and redo', (
+    tester,
+    r,
+  ) async {
+    final n = card().copyWith(
+      brand: ProjectorBrand.christie,
+      name: 'Griffyn RGB',
+    );
+    r.ws.setNodes([n]);
+    r.ws.setNodePositionsFromDrag(n.id, const Offset(20, 0), {
+      n.id: Offset.zero,
+    });
+    r.ws.endMove();
+    r.christie.events.add(
+      ChristieSignalUpdate(
+        n,
+        const ProjectorTelemetry(modelName: 'Boxer', intakeTemp: '33'),
+      ),
+    );
+    await tester.pump();
+    r.ws.undo();
+    expect(r.nodes.single.intakeTemp, '33');
+    expect(r.nodes.single.effectiveModel, 'Boxer');
+    expect(r.nodes.single.name, 'Griffyn RGB');
+    r.ws.redo();
+    expect(r.nodes.single.modelName, 'Boxer');
+  });
+
+  _sessionTest(
+    'history restores only local endpoints and requests monitoring',
+    (tester, r) async {
+      final n = card().copyWith(
+        brand: ProjectorBrand.christie,
+        modelName: 'Boxer',
+        intakeTemp: '30',
+      );
+      r.ws.setNodes([n]);
+      r.ws.updateNode(n.id, n.ipAddress, n.port, n.login, n.password, n.brand);
+      expect(r.ws.canUndo, false);
+      await r.ws.applyChristieSettings(
+        n,
+        network: const ChristieNetworkSettings(
+          '192.0.2.2',
+          '255.255.255.0',
+          '192.0.2.1',
+        ),
+      );
+      expect(r.christie.networkChanges, 1);
+      await tester.pump();
+      expect(r.nodes.single.modelName, isNull);
+      r.christie.events.add(
+        ChristieSignalUpdate(n, const ProjectorTelemetry(modelName: 'stale')),
+      );
+      await tester.pump();
+      expect(r.nodes.single.modelName, isNull);
+      r.ws.undo();
+      await tester.pump();
+      expect(r.nodes.single.ipAddress, n.ipAddress);
+      expect(r.nodes.single.intakeTemp, '-');
+      expect(r.nodes.single.modelName, isNull);
+      expect(r.christie.probes, contains(n.ipAddress));
+      r.ws.redo();
+      await tester.pump();
+      expect(r.nodes.single.ipAddress, '192.0.2.2');
+      expect(r.christie.networkChanges, 1);
+      expect(r.pan.commands, isEmpty);
+    },
+  );
+
+  _sessionTest('batch addition and deletion each take one step', (
+    tester,
+    r,
+  ) async {
+    r.ws.addProjectors([
+      for (int i = 1; i <= 2; i++) {'ip': '127.0.0.$i', 'status': 'auth_error'},
+    ]);
+    expect(r.nodes.length, 3);
+    r.container
+        .read(selectionProvider.notifier)
+        .set(r.nodes.skip(1).map((n) => n.id).toSet());
+    r.ws.deleteSelected();
+    expect(r.nodes.length, 1);
+    r.ws.undo();
+    expect(r.nodes.length, 3);
+    r.ws.undo();
+    expect(r.nodes.length, 1);
+    expect(r.ws.canUndo, false);
+  });
+
+  _sessionTest('poll preserves label and history', (tester, r) async {
+    final refresh = r.ws.refreshAll();
+    await tester.pump();
+    r.pan.reads.single.complete(
+      const ProjectorTelemetry(modelName: 'PT-RZ21K'),
+    );
+    await tester.pump();
+    await refresh;
+    expect(r.nodes.single.name, 'test');
+    expect(r.nodes.single.isRz21k, true);
+  });
   _sessionTest(
     'New releases active and queued refreshes without a device reply',
     (tester, r) async {

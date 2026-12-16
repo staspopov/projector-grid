@@ -2,6 +2,7 @@ import 'dart:math';
 import 'dart:async';
 import 'dart:collection';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
@@ -67,7 +68,10 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
   static const int _maxHistorySize = 50;
   final List<_WorkspaceSnapshot> _undoStack = [];
   final List<_WorkspaceSnapshot> _redoStack = [];
-  bool _isDragging = false;
+  int _revision = 0;
+  int _nextRevision = 1;
+  int get revision => _revision;
+  _WorkspaceSnapshot? _moveStart;
   final List<Timer> _optimisticTimers = [];
   final _pendingCommands = <void Function()>{};
 
@@ -165,6 +169,7 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
             connectionStatus: ConnectionStatus.offline,
             powerStatus: PowerStatus.standby,
             shutterStatus: ShutterStatus.closed,
+            modelName: null,
             serialNumber: '-',
             runtime: '-',
             intakeTemp: '-',
@@ -182,13 +187,20 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
 
   _WorkspaceSnapshot _createSnapshot() {
     return _WorkspaceSnapshot(
+      revision: _revision,
       nodes: _stripTransient(state),
       groups: List.of(_groups),
     );
   }
 
   void _saveSnapshot() {
-    _undoStack.add(_createSnapshot());
+    endMove();
+    _recordUndo(_createSnapshot());
+    _revision = _nextRevision++;
+  }
+
+  void _recordUndo(_WorkspaceSnapshot before) {
+    _undoStack.add(before);
     if (_undoStack.length > _maxHistorySize) {
       _undoStack.removeAt(0);
     }
@@ -196,13 +208,16 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
   }
 
   /// Restores a snapshot while preserving live telemetry from current state.
-  List<ProjectorNode> _mergeWithTelemetry(List<ProjectorNode> snapshot) {
+  List<ProjectorNode> _mergeWithTelemetry(
+    List<ProjectorNode> snapshot,
+    List<ProjectorNode> refresh,
+  ) {
     final currentMap = {for (var n in state) n.id: n};
     return snapshot.map((saved) {
       final live = currentMap[saved.id];
-      if (live != null) {
+      if (live != null && _sameEndpoint(saved, live)) {
         return saved.copyWith(
-          name: live.name,
+          modelName: live.modelName,
           connectionStatus: live.connectionStatus,
           powerStatus: live.powerStatus,
           shutterStatus: live.shutterStatus,
@@ -214,48 +229,66 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
           errors: live.errors,
           input: live.input,
           signal: live.signal,
-          lensThrowRatio:
-              saved.ipAddress == live.ipAddress && saved.brand == live.brand
-              ? live.lensThrowRatio
-              : null,
+          lensThrowRatio: live.lensThrowRatio,
           activeLamps: live.activeLamps,
         );
       }
+      refresh.add(saved);
       return saved;
     }).toList();
   }
 
   void _restoreSnapshot(_WorkspaceSnapshot snapshot) {
-    state = _mergeWithTelemetry(snapshot.nodes);
-    _prunePollingState();
+    final refresh = <ProjectorNode>[];
+    final restored = _mergeWithTelemetry(snapshot.nodes, refresh);
+    _revision = snapshot.revision;
     _groups = List.of(snapshot.groups);
+    state = restored;
+    _prunePollingState();
+    for (final node in refresh) {
+      _resetEndpoint(node);
+    }
     ref.read(selectionProvider.notifier).clear();
     _notifyStateChanged();
   }
 
   void undo() {
+    endMove();
     if (!canUndo) return;
     _redoStack.add(_createSnapshot());
     _restoreSnapshot(_undoStack.removeLast());
   }
 
   void redo() {
+    endMove();
     if (!canRedo) return;
     _undoStack.add(_createSnapshot());
     _restoreSnapshot(_redoStack.removeLast());
   }
 
-  /// Call before starting a node drag to capture pre-move state.
   void saveBeforeMove() {
-    if (!_isDragging) {
-      _isDragging = true;
-      _saveSnapshot();
-    }
+    _moveStart ??= _createSnapshot();
   }
 
-  /// Call when drag ends to allow the next drag to save a new snapshot.
+  // Preview positions without consuming history or invalidating redo.
+  void _previewMove(List<ProjectorNode> nodes) {
+    if (listEquals(nodes, state)) return;
+    saveBeforeMove();
+    _revision = _nextRevision++;
+    state = nodes;
+  }
+
   void endMove() {
-    _isDragging = false;
+    final before = _moveStart;
+    if (before == null) return;
+    _moveStart = null;
+    if (_revision == before.revision) return;
+    if (listEquals(before.nodes, _stripTransient(state))) {
+      _revision = before.revision;
+    } else {
+      _recordUndo(before);
+    }
+    state = [...state];
   }
 
   // ── Groups ─────────────────────────────────────────────────────────────
@@ -272,12 +305,14 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
   }
 
   void updateGroup(ProjectorGroup updated) {
+    if (!_groups.any((g) => g.id == updated.id && g != updated)) return;
     _saveSnapshot();
     _groups = _groups.map((g) => g.id == updated.id ? updated : g).toList();
     state = [...state];
   }
 
   void deleteGroup(String groupId) {
+    if (!_groups.any((g) => g.id == groupId)) return;
     _saveSnapshot();
     _groups = _groups.where((g) => g.id != groupId).toList();
     // Unassign nodes that belonged to the deleted group.
@@ -287,8 +322,9 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
   }
 
   void assignNodesToGroup(List<String> nodeIds, String? groupId) {
-    _saveSnapshot();
     final idSet = nodeIds.toSet();
+    if (!state.any((n) => idSet.contains(n.id) && n.groupId != groupId)) return;
+    _saveSnapshot();
     state = state
         .map((n) => idSet.contains(n.id) ? n.copyWith(groupId: groupId) : n)
         .toList();
@@ -303,19 +339,17 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
     ref.read(eventLogProvider.notifier).log(event);
   }
 
+  bool _sameEndpoint(ProjectorNode n, ProjectorNode source) =>
+      n.id == source.id &&
+      n.brand == source.brand &&
+      n.ipAddress == source.ipAddress &&
+      n.port == source.port &&
+      n.login == source.login &&
+      n.password == source.password;
+
   ProjectorNode? _currentEndpoint(ProjectorNode source) => _isPollingDisposed
       ? null
-      : state
-            .where(
-              (n) =>
-                  n.id == source.id &&
-                  n.brand == source.brand &&
-                  n.ipAddress == source.ipAddress &&
-                  n.port == source.port &&
-                  n.login == source.login &&
-                  n.password == source.password,
-            )
-            .firstOrNull;
+      : state.where((n) => _sameEndpoint(n, source)).firstOrNull;
 
   void _trackSignal(
     ProjectorNode node,
@@ -350,6 +384,11 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
     }
   }
 
+  String? _knownModel(String? value, String? previous) =>
+      value == null || value.trim().isEmpty || value.trim() == '-'
+      ? previous
+      : value;
+
   void _applyChristieSignal(ChristieSignalUpdate update) {
     final node = _currentEndpoint(update.node);
     if (node == null) return;
@@ -362,7 +401,7 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
     String knownValue(String reading, String previous) =>
         reading == '-' ? previous : reading;
     final updated = node.copyWith(
-      name: live.modelName ?? node.name,
+      modelName: _knownModel(live.modelName, node.modelName),
       connectionStatus: live.connectionStatus,
       input: knownValue(live.input, node.input),
       signal: live.signal,
@@ -543,13 +582,19 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
     _driverRegistry = _createRegistry();
     _undoStack.clear();
     _redoStack.clear();
-    endMove();
+    _moveStart = null;
     endMarqueeSelection();
     setGroups(groups);
-    setNodes(nodes);
+    setNodes(nodes, initial: true);
   }
 
-  void setNodes(List<ProjectorNode> nodes) {
+  void setNodes(List<ProjectorNode> nodes, {bool initial = false}) {
+    if (initial) {
+      _revision = 0;
+      _nextRevision = 1;
+    } else if (!listEquals(_stripTransient(state), _stripTransient(nodes))) {
+      _revision = _nextRevision++;
+    }
     state = List<ProjectorNode>.from(nodes);
     _driverRegistry.retainNodes(state);
     _missedHealthReads.clear();
@@ -706,7 +751,7 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
       }
 
       final updated = current.copyWith(
-        name: telemetry.modelName ?? current.name,
+        modelName: _knownModel(telemetry.modelName, current.modelName),
         serialNumber: telemetry.serialNumber,
         powerStatus: telemetry.powerStatus,
         shutterStatus: telemetry.shutterKnown
@@ -805,6 +850,7 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
       );
     }).toList();
 
+    if (newNodes.isEmpty) return;
     _saveSnapshot();
     state = [...state, ...newNodes];
     _notifyStateChanged();
@@ -1303,28 +1349,32 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
     if (targetNode == null) return;
     final selected = ref.read(selectionProvider);
     if (selected.contains(id)) {
-      state = state.map((node) {
-        final start = startPositions[node.id];
-        if (selected.contains(node.id) && start != null) {
-          return node.copyWith(
-            x: _clampX(start.dx + totalDelta.dx),
-            y: _clampY(start.dy + totalDelta.dy),
-          );
-        }
-        return node;
-      }).toList();
+      _previewMove(
+        state.map((node) {
+          final start = startPositions[node.id];
+          if (selected.contains(node.id) && start != null) {
+            return node.copyWith(
+              x: _clampX(start.dx + totalDelta.dx),
+              y: _clampY(start.dy + totalDelta.dy),
+            );
+          }
+          return node;
+        }).toList(),
+      );
     } else {
       final start = startPositions[id];
       if (start == null) return;
-      state = state.map((node) {
-        if (node.id == id) {
-          return node.copyWith(
-            x: _clampX(start.dx + totalDelta.dx),
-            y: _clampY(start.dy + totalDelta.dy),
-          );
-        }
-        return node;
-      }).toList();
+      _previewMove(
+        state.map((node) {
+          if (node.id == id) {
+            return node.copyWith(
+              x: _clampX(start.dx + totalDelta.dx),
+              y: _clampY(start.dy + totalDelta.dy),
+            );
+          }
+          return node;
+        }).toList(),
+      );
     }
   }
 
@@ -1406,29 +1456,29 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
     String password,
     ProjectorBrand brand,
   ) {
+    final old = state.where((n) => n.id == id).firstOrNull;
+    if (old == null) return;
+    final changed = old.copyWith(
+      ipAddress: ip,
+      brand: brand,
+      port: port,
+      login: login,
+      password: password,
+    );
+    if (_sameEndpoint(old, changed)) return;
+    final target = _stripTransient([changed]).single;
     _saveSnapshot();
-    state = state.map((node) {
-      if (node.id == id) {
-        return node.copyWith(
-          ipAddress: ip,
-          brand: brand,
-          port: port,
-          login: login,
-          password: password,
-          lensThrowRatio: null,
-          connectionStatus: ConnectionStatus.offline,
-        );
-      }
-      return node;
-    }).toList();
+    state = [for (final node in state) node.id == id ? target : node];
+    _driverRegistry.retainNodes(state);
+    _resetEndpoint(target);
     _notifyStateChanged();
-    final targetNode = state.where((node) => node.id == id).firstOrNull;
-    if (targetNode != null) {
-      _driverRegistry.retainNodes(state);
-      _healthDue.remove(id);
-      _missedHealthReads.remove(id);
-      _pollSingleProjector(targetNode);
-    }
+  }
+
+  void _resetEndpoint(ProjectorNode node) {
+    _healthDue.remove(node.id);
+    _missedHealthReads.remove(node.id);
+    _lastSignals.remove(node.id);
+    unawaited(_pollSingleProjector(node));
   }
 
   static ProjectorBrand _projectorBrandFromConfig(Object? value) {
@@ -1440,8 +1490,9 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
   }
 
   void deleteSelected() {
-    _saveSnapshot();
     final selected = ref.read(selectionProvider);
+    if (!state.any((n) => selected.contains(n.id))) return;
+    _saveSnapshot();
     state = state.where((node) => !selected.contains(node.id)).toList();
     _prunePollingState();
     ref.read(selectionProvider.notifier).clear();
@@ -1449,6 +1500,7 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
   }
 
   void deleteNode(String id) {
+    if (!state.any((n) => n.id == id)) return;
     _saveSnapshot();
     state = state.where((node) => node.id != id).toList();
     _prunePollingState();
@@ -1470,25 +1522,29 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
     if (targetNode == null) return;
     final selected = ref.read(selectionProvider);
     if (selected.contains(id)) {
-      state = state.map((node) {
-        if (selected.contains(node.id)) {
-          return node.copyWith(
-            x: _clampX(snap(node.x)),
-            y: _clampY(snap(node.y)),
-          );
-        }
-        return node;
-      }).toList();
+      _previewMove(
+        state.map((node) {
+          if (selected.contains(node.id)) {
+            return node.copyWith(
+              x: _clampX(snap(node.x)),
+              y: _clampY(snap(node.y)),
+            );
+          }
+          return node;
+        }).toList(),
+      );
     } else {
-      state = state.map((node) {
-        if (node.id == id) {
-          return node.copyWith(
-            x: _clampX(snap(node.x)),
-            y: _clampY(snap(node.y)),
-          );
-        }
-        return node;
-      }).toList();
+      _previewMove(
+        state.map((node) {
+          if (node.id == id) {
+            return node.copyWith(
+              x: _clampX(snap(node.x)),
+              y: _clampY(snap(node.y)),
+            );
+          }
+          return node;
+        }).toList(),
+      );
     }
   }
 
@@ -1576,5 +1632,10 @@ class _WorkspaceSnapshot {
   final List<ProjectorNode> nodes;
   final List<ProjectorGroup> groups;
 
-  const _WorkspaceSnapshot({required this.nodes, required this.groups});
+  final int revision;
+  const _WorkspaceSnapshot({
+    required this.revision,
+    required this.nodes,
+    required this.groups,
+  });
 }

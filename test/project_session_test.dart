@@ -78,6 +78,14 @@ class _Panasonic extends PanasonicDriver {
 }
 
 class _Christie extends ChristieDriver {
+  final controls = <String>[];
+  final accepted = Completer<bool>();
+  @override
+  Future<bool> setControl(ProjectorNode node, String code, Object? value) {
+    controls.add(node.ipAddress);
+    return accepted.future;
+  }
+
   int networkChanges = 0;
   @override
   Future<ChristieSettingsResult> changeNetwork(
@@ -166,6 +174,110 @@ void _sessionTest(String name, Future<void> Function(WidgetTester, _Rig) body) {
 }
 
 void main() {
+  _sessionTest('Christie timer never refreshes replacement connection', (
+    tester,
+    r,
+  ) async {
+    r.ws.setNodes([card().copyWith(brand: ProjectorBrand.christie)]);
+    r.christie.accepted.complete(true);
+    await r.ws.sendCommandToAll('PON');
+    r.ws.updateNode('0', '127.0.0.2', 1024, '', '', ProjectorBrand.christie);
+    await tester.pump();
+    expect(r.christie.probes, hasLength(1));
+    await tester.pump(const Duration(seconds: 1));
+    expect(r.christie.probes, hasLength(1));
+  });
+  _sessionTest('stale Christie control cannot succeed or retarget', (
+    tester,
+    r,
+  ) async {
+    final n = card().copyWith(brand: ProjectorBrand.christie);
+    r.ws.setNodes([n]);
+    final pending = r.ws.setChristieControl(n, 'TEST', 1);
+    r.ws.updateNode('0', '127.0.0.2', 1024, '', '', ProjectorBrand.christie);
+    r.christie.accepted.complete(true);
+    final result = await pending;
+    await r.ws.setChristieControl(n, 'TEST', 1);
+    expect(r.christie.controls, [n.ipAddress]);
+    expect(result, false);
+  });
+  void change(_Rig r, [int id = 0]) {
+    final n = r.nodes[id];
+    r.ws.updateNode(n.id, '127.0.0.2', n.port, n.login, n.password, n.brand);
+  }
+
+  _sessionTest('late shutter command cannot update changed endpoint', (
+    tester,
+    r,
+  ) async {
+    final pending = r.ws.sendCommandToAll('OSH:0');
+    change(r);
+    r.pan.sent.complete(true);
+    await pending;
+    expect(r.nodes.single.shutterStatus, ShutterStatus.closed);
+  });
+  _sessionTest('queued batch skips a changed endpoint', (tester, r) async {
+    r.ws.setNodes(List.generate(101, card));
+    final pending = r.ws.sendCommandToAll('OSH:0');
+    change(r, 100);
+    r.pan.sent.complete(true);
+    await pending;
+    expect(r.pan.commands, hasLength(100));
+    expect(r.nodes.first.shutterStatus, ShutterStatus.open);
+  });
+  _sessionTest('QSH timer does not follow a changed endpoint', (
+    tester,
+    r,
+  ) async {
+    r.pan.sent.complete(true);
+    await r.ws.sendCommandToAll('PON');
+    change(r);
+    await tester.pump(const Duration(seconds: 9));
+    expect(r.pan.queries, 0);
+  });
+  for (final redo in [false, true]) {
+    _sessionTest(
+      'pending QSH ignores endpoint restored by ${redo ? "redo" : "undo"}',
+      (tester, r) async {
+        change(r);
+        if (redo) r.ws.undo();
+        await tester.pump();
+        r.pan.reads.first.complete(const ProjectorTelemetry());
+        await tester.pump();
+        if (r.pan.reads.length > 1) {
+          r.pan.reads.last.complete(const ProjectorTelemetry());
+          await tester.pump();
+        }
+        r.pan.sent.complete(true);
+        await r.ws.sendCommandToAll('PON');
+        await tester.pump(const Duration(seconds: 8));
+        expect(r.pan.queries, 1);
+        if (redo) {
+          r.ws.redo();
+        } else {
+          r.ws.undo();
+        }
+        r.pan.shutter.complete('0');
+        await tester.pump();
+        expect(r.nodes.single.shutterStatus, ShutterStatus.closed);
+      },
+    );
+  }
+  _sessionTest('lamp sequence skips changed next endpoint', (tester, r) async {
+    r.ws.setNodes([card(), card(1)]);
+    r.ws.selectAll();
+    final pending = r.ws.igniteSelected();
+    change(r, 1);
+    r.pan.ignition.complete();
+    await tester.pump();
+    for (final read in r.pan.reads) {
+      read.complete(const ProjectorTelemetry());
+    }
+    await tester.pump();
+    expect(r.pan.ignitionTargets, ['0']);
+    await pending;
+  });
+
   test('reported model takes priority over legacy labels', () {
     final legacy = card().copyWith(name: 'PT-RZ21K');
     expect(legacy.isRz21k, true);

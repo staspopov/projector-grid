@@ -266,6 +266,8 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
     _restoreSnapshot(_redoStack.removeLast());
   }
 
+  bool get isMoving => _moveStart != null;
+
   void saveBeforeMove() {
     _moveStart ??= _createSnapshot();
   }
@@ -1069,7 +1071,7 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
     String code,
     Object? value,
   ) async {
-    final current = state.where((n) => n.id == node.id).firstOrNull;
+    final current = _currentEndpoint(node);
     if (current == null || current.brand != ProjectorBrand.christie) {
       return false;
     }
@@ -1082,7 +1084,7 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
       ),
       false,
     );
-    if (!_active(session)) return false;
+    if (!_active(session) || _currentEndpoint(node) == null) return false;
     _logEvent(
       LogEvent(
         severity: success ? LogSeverity.info : LogSeverity.error,
@@ -1102,7 +1104,9 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
     final selected = ref.read(selectionProvider);
     final session = _sessionId;
     final targets = state.where((n) => selected.contains(n.id)).toList();
-    for (final node in targets) {
+    for (final target in targets) {
+      final node = _currentEndpoint(target);
+      if (node == null) continue;
       final driver = _driverRegistry.forNode(node);
       if (node.isPanasonicLaser || driver is! FourLampCapableDriver) {
         _logEvent(
@@ -1132,7 +1136,7 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
             node,
             servicePassword: servicePassword,
             onProgress: (message) {
-              if (!_active(session)) return;
+              if (!_active(session) || _currentEndpoint(node) == null) return;
               _logEvent(
                 LogEvent(
                   severity: LogSeverity.info,
@@ -1147,6 +1151,7 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
           null,
         );
         if (!_active(session)) return;
+        if (_currentEndpoint(node) == null) continue;
         _logEvent(
           LogEvent(
             severity: LogSeverity.success,
@@ -1160,6 +1165,7 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
         if (!_active(session)) return;
       } catch (error) {
         if (!_active(session)) return;
+        if (_currentEndpoint(node) == null) continue;
         _logEvent(
           LogEvent(
             severity: LogSeverity.error,
@@ -1218,13 +1224,17 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
       );
       final results = await _untilSwitch(
         Future.wait(
-          batch.map((node) async {
+          batch.map((target) async {
+            final node = _currentEndpoint(target);
+            if (node == null) return false;
             final driver = _driverRegistry.forNode(node);
             final commonCommand = projectorCommandFromLegacy(cmd);
             final success = commonCommand != null
                 ? await driver.sendCommand(node, commonCommand)
                 : await driver.sendLegacyCommand(node, cmd);
-            if (!_active(session)) return false;
+            if (!_active(session) || _currentEndpoint(node) == null) {
+              return false;
+            }
             _logEvent(
               LogEvent(
                 severity: success ? LogSeverity.info : LogSeverity.error,
@@ -1237,7 +1247,7 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
               ),
             );
             if (success) {
-              _applyOptimisticUpdate(node.id, cmd);
+              _applyOptimisticUpdate(node, cmd);
             }
             return success;
           }),
@@ -1255,17 +1265,14 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
     ProjectorNode initialNode,
     String command,
   ) async {
-    // Re-find the node to ensure we have the most current credentials/IP
-    final idx = state.indexWhere((n) => n.id == initialNode.id);
-    if (idx == -1) return;
-    final node = state[idx];
-
+    final node = _currentEndpoint(initialNode);
+    if (node == null) return;
     final session = _sessionId;
     final response = await _driverRegistry
         .forNode(node)
         .queryLegacyCommand(node, command);
 
-    if (!_active(session)) return;
+    if (!_active(session) || _currentEndpoint(node) == null) return;
     if (command != 'QSH' || (response != '0' && response != '1')) return;
     final shutter = response == '1' ? ShutterStatus.closed : ShutterStatus.open;
     state = [
@@ -1279,13 +1286,10 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
 
   Future<void> sendCommandToAll(String cmd) => _dispatchToNodes(state, cmd);
 
-  void _applyOptimisticUpdate(String nodeId, String cmd) {
+  void _applyOptimisticUpdate(ProjectorNode node, String cmd) {
     // Christie reports warming/cooling asynchronously; don't label a newly
     // accepted power request as a completed transition.
-    final christie = state
-        .where((n) => n.id == nodeId && n.brand == ProjectorBrand.christie)
-        .firstOrNull;
-    if (christie != null) {
+    if (node.brand == ProjectorBrand.christie) {
       for (final seconds
           in (cmd == 'PON' || cmd == 'POF')
               ? [1, 3, 8, 15, 30, 60, 120, 180, 240]
@@ -1293,7 +1297,7 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
         late Timer timer;
         timer = Timer(Duration(seconds: seconds), () {
           _optimisticTimers.remove(timer);
-          final current = state.where((n) => n.id == nodeId).firstOrNull;
+          final current = _currentEndpoint(node);
           if (current != null) unawaited(_pollSingleProjector(current));
         });
         _optimisticTimers.add(timer);
@@ -1301,20 +1305,17 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
       return;
     }
     if (cmd == 'PON' || cmd == 'POF') {
-      final node = state.where((n) => n.id == nodeId).firstOrNull;
-      if (node != null) {
-        unawaited(_pollPanasonicHealth(node));
-        late Timer t;
-        t = Timer(Duration(seconds: cmd == 'PON' ? 8 : 5), () {
-          _optimisticTimers.remove(t);
-          _pollSpecificTelemetry(node, 'QSH');
-        });
-        _optimisticTimers.add(t);
-      }
+      unawaited(_pollPanasonicHealth(node));
+      late Timer t;
+      t = Timer(Duration(seconds: cmd == 'PON' ? 8 : 5), () {
+        _optimisticTimers.remove(t);
+        _pollSpecificTelemetry(node, 'QSH');
+      });
+      _optimisticTimers.add(t);
     } else if (cmd == 'OSH:0') {
       state = state
           .map(
-            (n) => n.id == nodeId
+            (n) => _sameEndpoint(n, node)
                 ? n.copyWith(shutterStatus: ShutterStatus.open)
                 : n,
           )
@@ -1323,7 +1324,7 @@ class WorkspaceNotifier extends _$WorkspaceNotifier {
     } else if (cmd == 'OSH:1') {
       state = state
           .map(
-            (n) => n.id == nodeId
+            (n) => _sameEndpoint(n, node)
                 ? n.copyWith(shutterStatus: ShutterStatus.closed)
                 : n,
           )

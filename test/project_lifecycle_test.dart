@@ -14,6 +14,7 @@ import 'package:projector_grid/features/workspace/presentation/providers/schedul
 import 'package:projector_grid/features/workspace/presentation/providers/selection_provider.dart';
 import 'package:projector_grid/features/workspace/presentation/providers/workspace_provider.dart';
 import 'package:projector_grid/features/workspace/presentation/widgets/projector_workspace.dart';
+import 'package:projector_grid/features/workspace/presentation/widgets/projector_card.dart';
 
 class _CancelledDialogs extends ProjectStateNotifier {
   int openAttempts = 0;
@@ -574,6 +575,70 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  for (final interrupt in ['cancel', 'inactive', 'undo']) {
+    testWidgets(
+      'card drag interrupted by $interrupt keeps next move independent',
+      (tester) async {
+        await showApp(tester);
+        await tester.tap(find.text('New Project'));
+        await tester.pumpAndSettle();
+        await tester.runAsync(() => controller.openProject(a.path));
+        await tester.pumpAndSettle();
+        GestureDetector pan() => tester
+            .widgetList<GestureDetector>(
+              find.descendant(
+                of: find.byType(ProjectorCard).first,
+                matching: find.byType(GestureDetector),
+              ),
+            )
+            .firstWhere((g) => g.onPanUpdate != null);
+        void drag(double delta) {
+          pan().onPanUpdate!(
+            DragUpdateDetails(
+              globalPosition: Offset.zero,
+              delta: Offset(delta, 0),
+            ),
+          );
+        }
+
+        drag(40);
+        await tester.pump();
+        expect(nodes().first.x, 60);
+        if (interrupt == 'inactive') {
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.inactive,
+          );
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+        } else if (interrupt == 'undo') {
+          workspace.undo();
+        } else {
+          pan().onPanCancel?.call();
+        }
+        await tester.pump();
+        expect(
+          tester
+              .widget<ProjectorCard>(find.byType(ProjectorCard).first)
+              .isDragging,
+          false,
+        );
+        final x = nodes().first.x;
+        drag(20);
+        pan().onPanEnd!(DragEndDetails());
+        await tester.pump();
+        expect(nodes().first.x, x + 20);
+        workspace.undo();
+        expect(nodes().first.x, x);
+        if (interrupt != 'undo') {
+          workspace.undo();
+          expect(nodes().first.x, 20);
+        }
+        expect(current().isDirty, false);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
   testWidgets('canvas survives failure and resets on reopen and New', (
     tester,
   ) async {

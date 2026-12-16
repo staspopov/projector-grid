@@ -16,6 +16,7 @@ class ProjectorCard extends ConsumerStatefulWidget {
   final GestureDragDownCallback onPanDown;
   final GestureDragUpdateCallback onPanUpdate;
   final GestureDragEndCallback onPanEnd;
+  final GestureDragCancelCallback? onPanCancel;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
   final VoidCallback onColorCorrection;
@@ -34,6 +35,7 @@ class ProjectorCard extends ConsumerStatefulWidget {
     required this.onPanDown,
     required this.onPanUpdate,
     required this.onPanEnd,
+    this.onPanCancel,
     required this.onEdit,
     required this.onDelete,
     required this.onColorCorrection,
@@ -305,6 +307,7 @@ class _ProjectorCardState extends ConsumerState<ProjectorCard> {
               onPanDown: widget.onPanDown,
               onPanUpdate: widget.onPanUpdate,
               onPanEnd: widget.onPanEnd,
+              onPanCancel: widget.onPanCancel,
               onSecondaryTapUp: (details) {
                 _menuController.open(
                   position: details.localPosition * widget.zoom,

@@ -45,7 +45,13 @@ enum _OperatingMode {
 class BrightnessControlDialog extends StatefulWidget {
   final ProjectorNode node;
 
-  const BrightnessControlDialog({super.key, required this.node});
+  final PanasonicProtocolService service;
+
+  const BrightnessControlDialog({
+    super.key,
+    required this.node,
+    required this.service,
+  });
 
   @override
   State<BrightnessControlDialog> createState() =>
@@ -53,7 +59,7 @@ class BrightnessControlDialog extends StatefulWidget {
 }
 
 class _BrightnessControlDialogState extends State<BrightnessControlDialog> {
-  final _service = PanasonicProtocolService();
+  late final _service = widget.service;
 
   bool _loading = true;
   _OperatingMode _mode = _OperatingMode.normal;

@@ -20,9 +20,9 @@ class _CancelledDialogs extends ProjectStateNotifier {
   int saveAsAttempts = 0;
 
   @override
-  Future<bool> pickAndOpenProject() async {
+  Future<String?> pickProjectPath() async {
     openAttempts++;
-    return false;
+    return null;
   }
 
   @override
@@ -45,7 +45,7 @@ class _OfflineWorkspace extends WorkspaceNotifier {
   final refreshes = <(String?, String, String, String)>[];
 
   @override
-  List<ProjectorNode> build() => [];
+  void startMonitoring() {}
 
   @override
   Future<void> refreshAll() async {

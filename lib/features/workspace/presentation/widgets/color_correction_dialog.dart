@@ -61,14 +61,20 @@ class _KelvinThumbShape extends SliderComponentShape {
 class ColorCorrectionDialog extends StatefulWidget {
   final ProjectorNode node;
 
-  const ColorCorrectionDialog({super.key, required this.node});
+  final PanasonicProtocolService service;
+
+  const ColorCorrectionDialog({
+    super.key,
+    required this.node,
+    required this.service,
+  });
 
   @override
   State<ColorCorrectionDialog> createState() => _ColorCorrectionDialogState();
 }
 
 class _ColorCorrectionDialogState extends State<ColorCorrectionDialog> {
-  final _service = PanasonicProtocolService();
+  late final _service = widget.service;
 
   bool _loading = true;
 

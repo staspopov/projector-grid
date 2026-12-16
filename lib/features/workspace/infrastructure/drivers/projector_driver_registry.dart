@@ -17,7 +17,10 @@ class ProjectorDriverRegistry {
 
   void retainNodes(Iterable<ProjectorNode> nodes) =>
       _christieDriver.retainNodes(nodes);
-  void dispose() => _christieDriver.dispose();
+  void dispose() {
+    _panasonicDriver.dispose();
+    _christieDriver.dispose();
+  }
 
   ProjectorDriver forNode(ProjectorNode node) {
     return switch (node.brand) {

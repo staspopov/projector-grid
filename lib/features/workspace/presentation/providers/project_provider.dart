@@ -49,6 +49,8 @@ class ProjectState {
 @riverpod
 class ProjectStateNotifier extends _$ProjectStateNotifier {
   bool _suppressDirty = false;
+  bool _switching = false;
+  bool _editedDuringSwitch = false;
 
   static String get _recentProjectsPath => appConfigFilePath('recent.json');
 
@@ -59,6 +61,7 @@ class ProjectStateNotifier extends _$ProjectStateNotifier {
     ref.listen(workspaceProvider, (previous, next) {
       if (_suppressDirty || previous == null) return;
       if (_configurableStateChanged(previous, next)) {
+        if (_switching) _editedDuringSwitch = true;
         state = state.copyWith(isDirty: true);
       }
     });
@@ -66,6 +69,7 @@ class ProjectStateNotifier extends _$ProjectStateNotifier {
     ref.listen<List<ScheduledTask>>(scheduledTasksProvider, (previous, next) {
       if (_suppressDirty || previous == null) return;
       if (_taskConfigChanged(previous, next)) {
+        if (_switching) _editedDuringSwitch = true;
         state = state.copyWith(isDirty: true);
       }
     });
@@ -133,7 +137,64 @@ class ProjectStateNotifier extends _$ProjectStateNotifier {
 
   // ── Project operations ────────────────────────────────────────────────────
 
-  void newProject() => _installProject(nodes: [], groups: [], tasks: []);
+  bool newProject() {
+    if (_switching) return false;
+    _switching = true;
+    try {
+      _installProject(nodes: [], groups: [], tasks: []);
+      return true;
+    } finally {
+      _switching = false;
+    }
+  }
+
+  Future<bool> openProject(String path) => changeProject(path: path);
+
+  Future<bool> pickAndOpenProject() => changeProject();
+
+  Future<String> readProjectFile(String path) => File(path).readAsString();
+
+  Future<String?> pickProjectPath() => showProjectOpenDialog();
+
+  // All UI entry points acquire this guard before asking about unsaved edits.
+  // Null path means the native picker unless creating an empty project.
+  Future<bool> changeProject({
+    bool create = false,
+    String? path,
+    Future<bool> Function()? confirm,
+    bool Function()? canInstall,
+  }) async {
+    if (_switching) return false;
+    _switching = true;
+    _editedDuringSwitch = false;
+    try {
+      final workspace = ref.read(workspaceProvider.notifier);
+      final groups = workspace.groups;
+      bool ready() {
+        if (!ref.mounted || canInstall?.call() == false) return false;
+        if (_editedDuringSwitch || !_listsEqual(groups, workspace.groups)) {
+          state = state.copyWith(
+            isDirty: true,
+            openError: 'Project changed while waiting. Please try again.',
+          );
+          return false;
+        }
+        return true;
+      }
+
+      if (confirm != null && !await confirm()) return false;
+      if (!ready()) return false;
+      if (create) {
+        _installProject(nodes: [], groups: [], tasks: []);
+        return true;
+      }
+      final selected = path ?? await pickProjectPath();
+      if (selected == null || !ref.mounted) return false;
+      return await _openFile(selected, ready);
+    } finally {
+      _switching = false;
+    }
+  }
 
   void _installProject({
     String? path,
@@ -152,14 +213,16 @@ class ProjectStateNotifier extends _$ProjectStateNotifier {
     }
     state = ProjectState(
       currentFilePath: path,
-      sessionId: state.sessionId + 1,
+      sessionId: workspace.sessionId,
       recentProjects: path == null
           ? state.recentProjects
           : _addToRecent(path, state.recentProjects),
     );
+    workspace.startMonitoring();
   }
 
   bool _openFailed(String reason, {String? missingPath}) {
+    if (!ref.mounted) return false;
     final message = 'Failed to open project: $reason';
     state = state.copyWith(
       openError: message,
@@ -180,14 +243,15 @@ class ProjectStateNotifier extends _$ProjectStateNotifier {
     return false;
   }
 
-  Future<bool> openProject(String path) async {
+  Future<bool> _openFile(String path, bool Function() ready) async {
     final List<ProjectorNode> nodes;
     final List<ProjectorGroup> groups;
     final List<ScheduledTask> tasks;
     var section = 'JSON';
     try {
-      final json =
-          jsonDecode(await File(path).readAsString()) as Map<String, dynamic>;
+      final contents = await readProjectFile(path);
+      if (!ready()) return false;
+      final json = jsonDecode(contents) as Map<String, dynamic>;
       final version = json['version'];
       if (json.containsKey('version') &&
           (version is! int || version < 1 || version > 3)) {
@@ -218,12 +282,6 @@ class ProjectStateNotifier extends _$ProjectStateNotifier {
     _saveRecentProjects(state.recentProjects);
     ref.read(workspaceProvider.notifier).refreshAll();
     return true;
-  }
-
-  Future<bool> pickAndOpenProject() async {
-    final path = await showProjectOpenDialog();
-    if (path == null) return false;
-    return openProject(path);
   }
 
   /// Saves to current file if it exists, otherwise triggers saveProjectAs.

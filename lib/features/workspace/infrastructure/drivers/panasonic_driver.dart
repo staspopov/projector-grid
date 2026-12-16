@@ -12,6 +12,11 @@ class PanasonicDriver implements ProjectorDriver, FourLampCapableDriver {
 
   final PanasonicProtocolService _service;
 
+  // Native control dialogs use the same request lifetime as the driver.
+  PanasonicProtocolService get controls => _service;
+
+  void dispose() => _service.dispose();
+
   @override
   ProjectorBrand get brand => ProjectorBrand.panasonic;
 
@@ -44,7 +49,7 @@ class PanasonicDriver implements ProjectorDriver, FourLampCapableDriver {
       _service.queryPjlinkErrors(node.ipAddress, node.password),
     ).wait;
     final status = _parsePower(power);
-    if (status != PowerStatus.on) {
+    if (_service.disposed || status != PowerStatus.on) {
       return (
         power: status,
         errors: errors,
@@ -53,6 +58,9 @@ class PanasonicDriver implements ProjectorDriver, FourLampCapableDriver {
       );
     }
     final input = await queryLegacyCommand(node, 'QIN');
+    if (_service.disposed) {
+      return (power: null, errors: '-', input: '-', signal: '-');
+    }
     final signal = await _service.querySignal(
       node.ipAddress,
       node.port,
@@ -87,7 +95,7 @@ class PanasonicDriver implements ProjectorDriver, FourLampCapableDriver {
       protocolClass,
       id,
     );
-    if (!accepted) return (accepted: false, current: null);
+    if (_service.disposed || !accepted) return (accepted: false, current: null);
     final current = await _service.readInput(
       node.ipAddress,
       node.password,

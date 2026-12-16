@@ -866,6 +866,10 @@ class _ProjectorWorkspaceState extends ConsumerState<ProjectorWorkspace>
                                                           title: 'Color correction',
                                                         )
                                                       : ColorCorrectionDialog(
+                                                          service: notifier
+                                                              .panasonicControls(
+                                                                node,
+                                                              ),
                                                           node: node,
                                                         ),
                                                 );
@@ -883,6 +887,10 @@ class _ProjectorWorkspaceState extends ConsumerState<ProjectorWorkspace>
                                                           title: 'Laser / brightness',
                                                         )
                                                       : BrightnessControlDialog(
+                                                          service: notifier
+                                                              .panasonicControls(
+                                                                node,
+                                                              ),
                                                           node: node,
                                                         ),
                                                 );
@@ -900,6 +908,10 @@ class _ProjectorWorkspaceState extends ConsumerState<ProjectorWorkspace>
                                                           title: 'Geometry',
                                                         )
                                                       : GeometryCorrectionDialog(
+                                                          service: notifier
+                                                              .panasonicControls(
+                                                                node,
+                                                              ),
                                                           node: node,
                                                         ),
                                                 );

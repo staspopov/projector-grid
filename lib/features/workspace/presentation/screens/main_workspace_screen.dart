@@ -142,7 +142,7 @@ class _WorkspaceBodyState extends ConsumerState<_WorkspaceBody> {
                         Expanded(
                           child: ProjectorWorkspace(key: ValueKey(sessionId)),
                         ),
-                        const ControlBar(),
+                        ControlBar(key: ValueKey(sessionId)),
                       ],
                     ),
                   ),
@@ -313,19 +313,13 @@ class _MainWorkspaceScreenState extends ConsumerState<MainWorkspaceScreen>
           actions: {
             _NewProjectIntent: CallbackAction<_NewProjectIntent>(
               onInvoke: (_) async {
-                if (!await TopMenuBar.confirmUnsavedChanges(context, ref)) {
-                  return null;
-                }
-                projectNotifier.newProject();
+                await TopMenuBar.changeProject(context, ref, create: true);
                 return null;
               },
             ),
             _OpenProjectIntent: CallbackAction<_OpenProjectIntent>(
               onInvoke: (_) async {
-                if (!await TopMenuBar.confirmUnsavedChanges(context, ref)) {
-                  return null;
-                }
-                await projectNotifier.pickAndOpenProject();
+                await TopMenuBar.changeProject(context, ref);
                 return null;
               },
             ),

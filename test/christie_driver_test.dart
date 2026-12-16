@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -12,6 +13,40 @@ import 'support/christie_http.dart';
 import 'support/christie_subscription.dart';
 
 void main() {
+  test('Christie retirement closes an in-flight connection and rejects queued writes', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final driver = ChristieDriver();
+    final first = Completer<void>();
+    final methods = <String>[];
+    addTearDown(() => server.close(force: true));
+    addTearDown(driver.dispose);
+    server.serveChristie((request) async {
+      final data = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+      methods.add(data['method'] as String);
+      if (!first.isCompleted) first.complete();
+      // Leave session:connect pending until the client is disposed.
+    });
+    final node = ProjectorNode(
+      id: 'test',
+      name: 'test',
+      ipAddress: '127.0.0.1',
+      x: 0,
+      y: 0,
+      brand: ProjectorBrand.christie,
+      port: server.port,
+    );
+    final opening = driver.probe(node);
+    await first.future.timeout(const Duration(seconds: 5));
+    final queued = driver.sendCommand(node, ProjectorCommand.shutterOpen);
+    driver.dispose();
+    expect(
+      await opening.timeout(const Duration(seconds: 3)),
+      ProbeResult.offline,
+    );
+    expect(await queued, isFalse);
+    expect(methods, ['session:connect']);
+  });
+
   test(
     'C4J receives fixed-length UTF-8 JSON instead of chunked bodies',
     () async {

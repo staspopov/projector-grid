@@ -17,6 +17,7 @@ Future<void> sendSelectedCommand(
     await notifier.sendCommandToSelected(command);
     return;
   }
+  final session = notifier.sessionId;
   final selected = ref.read(selectionProvider);
   final targets = ref
       .read(workspaceProvider)
@@ -71,7 +72,7 @@ Future<void> sendSelectedCommand(
       ],
     ),
   );
-  if (confirmed == true && context.mounted) {
+  if (confirmed == true && context.mounted && notifier.sessionId == session) {
     await notifier.sendCommandToConfirmedNodes(targets, command);
   }
 }

@@ -9,6 +9,40 @@ import 'panasonic_model.dart';
 import 'panasonic_inputs.dart';
 
 class PanasonicProtocolService {
+  // Connections are per request. Keep only live handles so a project switch
+  // can interrupt a handshake, a read or a web control workflow.
+  final _sockets = <Socket>{};
+  final _clients = <HttpClient>{};
+  bool _disposed = false;
+  bool get disposed => _disposed;
+
+  void dispose() {
+    _disposed = true;
+    for (final socket in _sockets) {
+      socket.destroy();
+    }
+    for (final client in _clients) {
+      client.close(force: true);
+    }
+    _sockets.clear();
+    _clients.clear();
+  }
+
+  Future<Socket> _connect(
+    String ip,
+    int port, {
+    required Duration timeout,
+  }) async {
+    if (_disposed) throw const SocketException('Project closed');
+    final socket = await Socket.connect(ip, port, timeout: timeout);
+    if (_disposed) {
+      socket.destroy();
+      throw const SocketException('Project closed');
+    }
+    _sockets.add(socket);
+    return socket;
+  }
+
   /// Reads PJLink error status independently of the Panasonic NTCONTROL
   /// telemetry channel. PJLink uses TCP 4352 and may require MD5 auth.
   Future<String> queryPjlinkErrors(
@@ -43,6 +77,7 @@ class PanasonicProtocolService {
 
     final inputs = <PanasonicInput>[];
     for (var start = 0; start < ids.length; start += 4) {
+      if (_disposed) return null;
       inputs.addAll(
         await Future.wait(
           ids.skip(start).take(4).map((id) async {
@@ -138,11 +173,7 @@ class PanasonicProtocolService {
   }) async {
     Socket? socket;
     try {
-      socket = await Socket.connect(
-        ip,
-        port,
-        timeout: const Duration(seconds: 2),
-      );
+      socket = await _connect(ip, port, timeout: const Duration(seconds: 2));
 
       final buffer = StringBuffer();
       final lines = <String>[];
@@ -213,6 +244,7 @@ class PanasonicProtocolService {
         command = '$digest$query\r';
       }
 
+      if (_disposed) return 'N/A (PJLink unavailable)';
       socket.write(command);
       await socket.flush();
 
@@ -236,7 +268,8 @@ class PanasonicProtocolService {
     } catch (_) {
       return 'N/A (PJLink unavailable)';
     } finally {
-      await socket?.close();
+      _sockets.remove(socket);
+      socket?.destroy();
     }
   }
 
@@ -376,9 +409,15 @@ class PanasonicProtocolService {
     String password,
     String path,
   ) async {
+    if (_disposed) throw StateError('Project closed');
     final client = HttpClient();
+    _clients.add(client);
     try {
       final request = await client.get(ip, webPort, path);
+      if (_disposed) {
+        request.abort();
+        throw StateError('Project closed');
+      }
       request.headers.set(
         HttpHeaders.authorizationHeader,
         'Basic ${base64Encode(utf8.encode('$login:$password'))}',
@@ -391,6 +430,7 @@ class PanasonicProtocolService {
       }
       return await response.transform(utf8.decoder).join();
     } finally {
+      _clients.remove(client);
       client.close(force: true);
     }
   }
@@ -752,7 +792,7 @@ class PanasonicProtocolService {
   Future<bool> checkConnection(String ip, int port) async {
     Socket? socket;
     try {
-      socket = await Socket.connect(
+      socket = await _connect(
         ip,
         port,
         timeout: const Duration(milliseconds: 1500),
@@ -761,6 +801,7 @@ class PanasonicProtocolService {
     } catch (e) {
       return false;
     } finally {
+      _sockets.remove(socket);
       socket?.destroy();
     }
   }
@@ -773,6 +814,7 @@ class PanasonicProtocolService {
     String password,
     String cmd,
   ) async {
+    if (_disposed) throw const SocketException('Project closed');
     final (response, _) = await _sendSingleCommandEx(
       ip,
       port,
@@ -797,7 +839,7 @@ class PanasonicProtocolService {
     Socket? socket;
     StreamSubscription? subscription;
     try {
-      socket = await Socket.connect(ip, port, timeout: connectTimeout);
+      socket = await _connect(ip, port, timeout: connectTimeout);
 
       Completer<String>? currentCompleter = Completer<String>();
       StringBuffer buffer = StringBuffer();
@@ -854,6 +896,7 @@ class PanasonicProtocolService {
       processBuffer();
 
       final fullCmd = '$commandPrefix$cmd\r';
+      if (_disposed) return ('Timeout', false);
       socket.add(ascii.encode(fullCmd));
       await socket.flush();
 
@@ -871,8 +914,9 @@ class PanasonicProtocolService {
     } catch (e) {
       return ('Timeout', false);
     } finally {
-      await subscription?.cancel();
+      _sockets.remove(socket);
       socket?.destroy();
+      await subscription?.cancel();
     }
   }
 
@@ -911,6 +955,7 @@ class PanasonicProtocolService {
     String password,
     String cmd,
   ) async {
+    if (_disposed) return null;
     final response = await _sendSingleCommand(ip, port, login, password, cmd);
     return isFailureResponse(response) ? null : response;
   }

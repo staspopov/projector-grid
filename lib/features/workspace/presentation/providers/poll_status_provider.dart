@@ -21,7 +21,8 @@ class PollStatus {
 /// Tracks poll-cycle timing/progress. Pure UI feedback — deliberately kept
 /// outside [WorkspaceNotifier]'s node-list state so it isn't captured in
 /// undo/redo snapshots or project-file serialization.
-@riverpod
+// An Open can start the first poll before the status bar is mounted.
+@Riverpod(keepAlive: true)
 class PollStatusNotifier extends _$PollStatusNotifier {
   @override
   PollStatus build() => const PollStatus();

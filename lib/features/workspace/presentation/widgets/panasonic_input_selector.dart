@@ -53,6 +53,7 @@ class _PanasonicInputSelectorState
     final generation = ++_generation;
     final nodes = widget.nodes.where(_online).toList();
     final api = ref.read(workspaceProvider.notifier);
+    final session = api.sessionId;
     setState(() {
       _loading = true;
       _switching = false;
@@ -68,7 +69,9 @@ class _PanasonicInputSelectorState
           return (node.id, reply);
         }),
       );
-      if (!mounted || generation != _generation) return;
+      if (!mounted || generation != _generation || api.sessionId != session) {
+        return;
+      }
       for (final (id, reply) in replies) {
         if (reply != null) ports[id] = reply;
       }

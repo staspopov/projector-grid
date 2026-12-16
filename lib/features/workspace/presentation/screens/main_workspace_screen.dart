@@ -192,7 +192,7 @@ class _MainWorkspaceScreenState extends ConsumerState<MainWorkspaceScreen>
   Future<bool> _handleQuitChannelCall(MethodCall call) async {
     if (call.method != 'confirmQuit') return true;
     if (!mounted) return true;
-    return TopMenuBar.confirmUnsavedChanges(context, ref);
+    return TopMenuBar.confirmExit(context, ref);
   }
 
   /// `windowManager.destroy()` always calls `NSApp.terminate(nil)` under the
@@ -229,7 +229,7 @@ class _MainWorkspaceScreenState extends ConsumerState<MainWorkspaceScreen>
       windowManager.destroy();
       return;
     }
-    final canProceed = await TopMenuBar.confirmUnsavedChanges(context, ref);
+    final canProceed = await TopMenuBar.confirmExit(context, ref);
     if (canProceed) {
       await _markTerminationApproved();
       await windowManager.destroy();
@@ -240,11 +240,11 @@ class _MainWorkspaceScreenState extends ConsumerState<MainWorkspaceScreen>
   Widget build(BuildContext context) {
     ref.listen(projectStateProvider, (previous, next) {
       _updateWindowTitle(next);
-      if (previous?.openError != null &&
+      if (previous?.fileError != null &&
           previous?.sessionId != next.sessionId) {
         ScaffoldMessenger.of(context).hideCurrentSnackBar();
       }
-      if (next.openError case final message?) {
+      if (next.fileError case final message?) {
         ScaffoldMessenger.of(context)
           ..hideCurrentSnackBar()
           ..showSnackBar(SnackBar(content: Text(message)));
@@ -337,7 +337,7 @@ class _MainWorkspaceScreenState extends ConsumerState<MainWorkspaceScreen>
             ),
             _ExitIntent: CallbackAction<_ExitIntent>(
               onInvoke: (_) async {
-                if (!await TopMenuBar.confirmUnsavedChanges(context, ref)) {
+                if (!await TopMenuBar.confirmExit(context, ref)) {
                   return null;
                 }
                 await _markTerminationApproved();

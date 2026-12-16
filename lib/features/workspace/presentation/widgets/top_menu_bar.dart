@@ -96,20 +96,24 @@ class TopMenuBar extends ConsumerWidget {
         .changeProject(
           create: create,
           path: path,
-          confirm: () => confirmUnsavedChanges(context, ref),
+          confirm: () => _askUnsaved(context, ref),
           canInstall: available,
         );
   }
 
   // ── Unsaved changes guard ──────────────────────────────────────────────────
-  static Future<bool> confirmUnsavedChanges(
+  static Future<bool> confirmExit(BuildContext context, WidgetRef ref) => ref
+      .read(projectStateProvider.notifier)
+      .confirmExit(() => _askUnsaved(context, ref));
+
+  static Future<UnsavedChoice?> _askUnsaved(
     BuildContext context,
     WidgetRef ref,
   ) async {
     final projectState = ref.read(projectStateProvider);
-    if (!projectState.isDirty) return true;
+    if (!projectState.isDirty) return UnsavedChoice.discard;
 
-    final result = await showDialog<String>(
+    return showDialog<UnsavedChoice>(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => AlertDialog(
@@ -119,25 +123,20 @@ class TopMenuBar extends ConsumerWidget {
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(ctx, 'cancel'),
+            onPressed: () => Navigator.pop(ctx, UnsavedChoice.cancel),
             child: const Text('Cancel'),
           ),
           TextButton(
-            onPressed: () => Navigator.pop(ctx, 'discard'),
+            onPressed: () => Navigator.pop(ctx, UnsavedChoice.discard),
             child: const Text('Discard'),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(ctx, 'save'),
+            onPressed: () => Navigator.pop(ctx, UnsavedChoice.save),
             child: const Text('Save'),
           ),
         ],
       ),
     );
-
-    if (result == 'save') {
-      return ref.read(projectStateProvider.notifier).saveProject();
-    }
-    return result == 'discard';
   }
 
   @override
@@ -242,7 +241,7 @@ class TopMenuBar extends ConsumerWidget {
                   label: 'Exit',
                   shortcutLabel: 'Ctrl+Q',
                   onPressed: () async {
-                    if (!await confirmUnsavedChanges(context, ref)) return;
+                    if (!await confirmExit(context, ref)) return;
                     windowManager.destroy();
                   },
                 ),

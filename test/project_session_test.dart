@@ -603,7 +603,7 @@ void main() {
       n.id: Offset.zero,
     });
     r.ws.endMove();
-    final gate = Completer<bool>();
+    final gate = Completer<UnsavedChoice>();
     final dir = Directory.systemTemp.createTempSync('grid-signal-');
     addTearDown(() => dir.deleteSync(recursive: true));
     final file = File('${dir.path}/next.pgrid')
@@ -624,7 +624,7 @@ void main() {
     await tester.pump();
     expect(r.nodes.single.name, 'Boxer');
     expect(r.nodes.single.effectiveModel, 'Griffyn RGB');
-    gate.complete(true);
+    gate.complete(UnsavedChoice.discard);
     await tester.pump();
     expect(await opening, true);
     expect(r.nodes, isEmpty);
@@ -931,7 +931,7 @@ void main() {
   test('guard spans confirmation and rejects edits even on dirty A', () async {
     final r = _Rig();
     addTearDown(r.container.dispose);
-    final confirm = Completer<bool>();
+    final confirm = Completer<UnsavedChoice>();
     final first = r.project.changeProject(
       create: true,
       confirm: () => confirm.future,
@@ -939,12 +939,15 @@ void main() {
     expect(r.project.newProject(), isFalse);
     expect(await r.project.changeProject(create: true), isFalse);
     r.ws.setNodes([card().copyWith(x: 80)]);
-    confirm.complete(true);
+    confirm.complete(UnsavedChoice.discard);
     expect(await first, isFalse);
     expect(r.nodes.single.x, 80);
     expect(r.container.read(projectStateProvider).isDirty, isTrue);
     expect(
-      await r.project.changeProject(create: true, confirm: () async => false),
+      await r.project.changeProject(
+        create: true,
+        confirm: () async => UnsavedChoice.cancel,
+      ),
       isFalse,
     );
     await expectLater(
@@ -981,7 +984,10 @@ void main() {
     final refresh = r.ws.refreshAll();
     await tester.pump();
     expect(
-      await r.project.changeProject(create: true, confirm: () async => false),
+      await r.project.changeProject(
+        create: true,
+        confirm: () async => UnsavedChoice.cancel,
+      ),
       isFalse,
     );
     final dir = Directory.systemTemp.createTempSync('grid-error-');

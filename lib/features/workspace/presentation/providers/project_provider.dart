@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
@@ -14,33 +15,35 @@ import 'workspace_provider.dart';
 
 part 'project_provider.g.dart';
 
+enum UnsavedChoice { save, discard, cancel }
+
 class ProjectState {
   final String? currentFilePath;
   final bool isDirty;
   // A successful reopen of the same path also needs a fresh canvas.
   final int sessionId;
-  final String? openError;
+  final String? fileError;
   final List<String> recentProjects;
 
   const ProjectState({
     this.currentFilePath,
     this.isDirty = false,
     this.sessionId = 0,
-    this.openError,
+    this.fileError,
     this.recentProjects = const [],
   });
 
   ProjectState copyWith({
     String? currentFilePath,
     bool? isDirty,
-    String? openError,
+    String? fileError,
     List<String>? recentProjects,
   }) {
     return ProjectState(
       currentFilePath: currentFilePath ?? this.currentFilePath,
       isDirty: isDirty ?? this.isDirty,
       sessionId: sessionId,
-      openError: openError,
+      fileError: fileError,
       recentProjects: recentProjects ?? this.recentProjects,
     );
   }
@@ -49,8 +52,8 @@ class ProjectState {
 @riverpod
 class ProjectStateNotifier extends _$ProjectStateNotifier {
   bool _suppressDirty = false;
-  bool _switching = false;
-  bool _editedDuringSwitch = false;
+  bool _busy = false;
+  bool _editedWhileBusy = false;
 
   static String get _recentProjectsPath => appConfigFilePath('recent.json');
 
@@ -83,7 +86,7 @@ class ProjectStateNotifier extends _$ProjectStateNotifier {
       _taskConfigChanged(_savedTasks, ref.read(scheduledTasksProvider));
 
   void _edited() {
-    if (_switching) _editedDuringSwitch = true;
+    if (_busy) _editedWhileBusy = true;
     state = state.copyWith(isDirty: _dirty);
   }
 
@@ -122,13 +125,13 @@ class ProjectStateNotifier extends _$ProjectStateNotifier {
   // ── Project operations ────────────────────────────────────────────────────
 
   bool newProject() {
-    if (_switching) return false;
-    _switching = true;
+    if (_busy) return false;
+    _busy = true;
     try {
       _installProject(nodes: [], groups: [], tasks: []);
       return true;
     } finally {
-      _switching = false;
+      _busy = false;
     }
   }
 
@@ -140,45 +143,65 @@ class ProjectStateNotifier extends _$ProjectStateNotifier {
 
   Future<String?> pickProjectPath() => showProjectOpenDialog();
 
-  // All UI entry points acquire this guard before asking about unsaved edits.
+  // Hold one guard from the first dialog until the final file operation.
+  // Only a confirmation handled here can request a nested save.
+  Future<bool> _exclusive(Future<bool> Function() operation) async {
+    if (_busy) return false;
+    _busy = true;
+    _editedWhileBusy = false;
+    try {
+      return await operation();
+    } finally {
+      _busy = false;
+    }
+  }
+
+  Future<bool> _confirm(Future<UnsavedChoice?> Function() ask) async {
+    final choice = await ask();
+    if (!ref.mounted) return false;
+    if (choice == UnsavedChoice.save) return _save();
+    return choice == UnsavedChoice.discard;
+  }
+
+  bool _unchanged(List<ProjectorGroup> groups) {
+    if (!ref.mounted) return false;
+    if (!_editedWhileBusy &&
+        _listsEqual(groups, ref.read(workspaceProvider.notifier).groups)) {
+      return true;
+    }
+    state = state.copyWith(
+      isDirty: _dirty,
+      fileError: 'Project changed while waiting. Please try again.',
+    );
+    return false;
+  }
+
+  Future<bool> confirmExit(Future<UnsavedChoice?> Function() ask) =>
+      _exclusive(() async {
+        final groups = ref.read(workspaceProvider.notifier).groups;
+        return await _confirm(ask) && _unchanged(groups);
+      });
+
   // Null path means the native picker unless creating an empty project.
   Future<bool> changeProject({
     bool create = false,
     String? path,
-    Future<bool> Function()? confirm,
+    Future<UnsavedChoice?> Function()? confirm,
     bool Function()? canInstall,
-  }) async {
-    if (_switching) return false;
-    _switching = true;
-    _editedDuringSwitch = false;
-    try {
-      final workspace = ref.read(workspaceProvider.notifier);
-      final groups = workspace.groups;
-      bool ready() {
-        if (!ref.mounted || canInstall?.call() == false) return false;
-        if (_editedDuringSwitch || !_listsEqual(groups, workspace.groups)) {
-          state = state.copyWith(
-            isDirty: _dirty,
-            openError: 'Project changed while waiting. Please try again.',
-          );
-          return false;
-        }
-        return true;
-      }
+  }) => _exclusive(() async {
+    final groups = ref.read(workspaceProvider.notifier).groups;
+    bool ready() => _unchanged(groups) && canInstall?.call() != false;
 
-      if (confirm != null && !await confirm()) return false;
-      if (!ready()) return false;
-      if (create) {
-        _installProject(nodes: [], groups: [], tasks: []);
-        return true;
-      }
-      final selected = path ?? await pickProjectPath();
-      if (selected == null || !ref.mounted) return false;
-      return await _openFile(selected, ready);
-    } finally {
-      _switching = false;
+    if (confirm != null && !await _confirm(confirm)) return false;
+    if (!ready()) return false;
+    if (create) {
+      _installProject(nodes: [], groups: [], tasks: []);
+      return true;
     }
-  }
+    final selected = path ?? await pickProjectPath();
+    if (selected == null || !ref.mounted) return false;
+    return _openFile(selected, ready);
+  });
 
   void _installProject({
     String? path,
@@ -211,7 +234,7 @@ class ProjectStateNotifier extends _$ProjectStateNotifier {
     if (!ref.mounted) return false;
     final message = 'Failed to open project: $reason';
     state = state.copyWith(
-      openError: message,
+      fileError: message,
       recentProjects: missingPath == null
           ? null
           : _removeFromRecent(missingPath, state.recentProjects),
@@ -270,28 +293,43 @@ class ProjectStateNotifier extends _$ProjectStateNotifier {
     return true;
   }
 
-  /// Saves to current file if it exists, otherwise triggers saveProjectAs.
-  Future<bool> saveProject() async {
-    if (state.currentFilePath != null) {
-      return _writeToFile(state.currentFilePath!);
-    }
-    return saveProjectAs();
-  }
+  Future<bool> saveProject() => _exclusive(() => _save());
+
+  Future<bool> saveProjectAs() => _exclusive(() => _save(saveAs: true));
 
   Future<String?> pickSavePath(String name) => showProjectSaveDialog(name);
 
-  /// Always shows the save dialog regardless of current file path.
-  Future<bool> saveProjectAs() async {
-    final defaultName = state.currentFilePath != null
-        ? _fileName(state.currentFilePath!)
-        : 'project.pgrid';
+  bool _sameSession(int session) =>
+      ref.mounted &&
+      state.sessionId == session &&
+      ref.read(workspaceProvider.notifier).sessionId == session;
 
+  Future<bool> _save({bool saveAs = false}) async {
     final session = state.sessionId;
-    final path = await pickSavePath(defaultName);
-    if (!ref.mounted || state.sessionId != session) return false;
-    if (path == null) return false;
-    final filePath = path.endsWith('.pgrid') ? path : '$path.pgrid';
-    return _writeToFile(filePath);
+    try {
+      var path = state.currentFilePath;
+      if (saveAs || path == null) {
+        final selected = await pickSavePath(
+          path == null ? 'project.pgrid' : _fileName(path),
+        );
+        if (selected == null || !_sameSession(session)) {
+          return false;
+        }
+        path = selected.toLowerCase().endsWith('.pgrid')
+            ? selected
+            : '$selected.pgrid';
+      }
+      return await _writeToFile(path, session);
+    } catch (_) {
+      if (_sameSession(session)) {
+        // File and encoder exceptions can contain paths, JSON and credentials.
+        state = state.copyWith(
+          fileError:
+              'Failed to save project. Check the destination and try again.',
+        );
+      }
+      return false;
+    }
   }
 
   // ── Native file dialogs (no plugin — uses OS shell) ───────────────────────
@@ -384,38 +422,68 @@ if (\$r -eq 'OK') { Write-Output \$dialog.FileName }
     return null;
   }
 
-  Future<bool> _writeToFile(String path) async {
+  Future<bool> _writeToFile(String path, int session) async {
+    final workspace = ref.read(workspaceProvider.notifier);
+    final revision = workspace.revision;
+    final nodes = ref.read(workspaceProvider);
+    final groups = workspace.groups;
+    final tasks = [
+      for (final task in ref.read(scheduledTasksProvider))
+        task.copyWith(weekdays: task.weekdays?.toList()),
+    ];
+    final json = jsonEncode({
+      'version': 3,
+      'groups': groups.map(_serializeGroup).toList(),
+      'nodes': nodes.map(_serializeNode).toList(),
+      'scheduledTasks': tasks.map(_scheduledTaskToJson).toList(),
+    });
+
+    await _replaceFile(path, json, session);
+    if (!_sameSession(session)) return false;
+    _savedRevision = revision;
+    _savedTasks = tasks;
+    final updated = _addToRecent(path, state.recentProjects);
+    state = state.copyWith(
+      currentFilePath: path,
+      isDirty: _dirty,
+      recentProjects: updated,
+    );
+    _saveRecentProjects(updated);
+    return true;
+  }
+
+  Future<void> _replaceFile(String path, String json, int session) async {
+    final parent = File(path).parent;
+    await parent.create(recursive: true);
+    final random = Random.secure();
+    final suffix = base64Url.encode(
+      List.generate(12, (_) => random.nextInt(256)),
+    );
+    final temp = File(
+      '${parent.path}${Platform.pathSeparator}.pgrid-$suffix.tmp',
+    );
+    // Only clean up a file we created, even if a name collision occurs.
+    await temp.create(exclusive: true);
     try {
-      final wsNotifier = ref.read(workspaceProvider.notifier);
-      final session = wsNotifier.sessionId;
-      final revision = wsNotifier.revision;
-      final nodes = ref.read(workspaceProvider);
-      final groups = wsNotifier.groups;
-      final tasks = List.of(ref.read(scheduledTasksProvider));
-      final json = jsonEncode({
-        'version': 3,
-        'groups': groups.map(_serializeGroup).toList(),
-        'nodes': nodes.map(_serializeNode).toList(),
-        'scheduledTasks': tasks.map(_scheduledTaskToJson).toList(),
-      });
-
-      final file = File(path);
-      await file.parent.create(recursive: true);
-      await file.writeAsString(json);
-      if (!ref.mounted || session != wsNotifier.sessionId) return false;
-      _savedRevision = revision;
-      _savedTasks = tasks;
-
-      final updated = _addToRecent(path, state.recentProjects);
-      state = state.copyWith(
-        currentFilePath: path,
-        isDirty: _dirty,
-        recentProjects: updated,
-      );
-      _saveRecentProjects(updated);
-      return true;
+      await temp.writeAsString(json, flush: true);
+      final type = await FileSystemEntity.type(path, followLinks: false);
+      if (type != FileSystemEntityType.file &&
+          type != FileSystemEntityType.notFound) {
+        throw const FileSystemException('Expected a regular project file');
+      }
+      if (!_sameSession(session)) {
+        throw StateError('Project changed during save');
+      }
+      // Same-directory rename uses MoveFileExW with REPLACE_EXISTING on
+      // Windows and rename(2) on macOS. Never unlink the destination first.
+      await temp.rename(path);
     } catch (_) {
-      return false;
+      try {
+        await temp.delete();
+      } on FileSystemException {
+        // Preserve the original failure if cleanup is also denied.
+      }
+      rethrow;
     }
   }
 

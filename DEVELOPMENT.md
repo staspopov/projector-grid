@@ -122,6 +122,30 @@ flutter build windows --release --no-pub
 git diff --exit-code HEAD -- pubspec.lock
 ```
 
+### macOS Apple Silicon validation
+
+Pull requests to main (including drafts) build an internal ARM64 disk image.
+The job summary identifies both the PR head and the tested merge commit.
+Use the Windows validation SDK and dependency, generation, analysis and test
+commands above, with `flutter config --enable-macos-arm64-only` before resolving
+dependencies and `flutter build macos --release --no-pub` for the build.
+The OSC smoke test opts into one ephemeral IPv4 loopback listener. Other
+tests keep the offline UDP default.
+
+Download the seven-day test artifact, extract it and run
+`shasum -a 256 -c SHA256SUMS.txt` in the extracted folder. Match the DMG hash
+to the job summary. The build checks local signing and sandbox entitlements.
+Developer ID signing and notarization are outside this workflow.
+
+In a clean test account, use synthetic projects outside the app container,
+with no devices or enabled schedules. Check Open, cancellation, Save twice,
+Save As and Recent after a full quit. Pin a different file in Preferences
+and confirm that startup opens only that path, without a new prompt. Move
+the pinned file while the app is closed and verify manual recovery.
+Confirm a denied replacement preserves the previous bytes and pending edits.
+The channel tests simulate file grants. Only the sandboxed app can validate
+the system panels, replacement directory and persistent bookmark access.
+
 ### Code Generation
 
 Riverpod and Freezed both require code generation. Run this after any change to files that contain `@riverpod` or `@freezed` annotations:
@@ -221,7 +245,7 @@ flutter build windows --release
 flutter build macos --release
 ```
 
-CI only verifies compilation. It does not package or publish releases. The old tag
+Windows CI verifies compilation. macOS CI packages a test DMG. Neither publishes releases. The old tag
 workflow is archived at `docs/legacy/release.yml.disabled`. Older commits can still
 contain the active publishing workflow. Avoid tagging those commits.
 

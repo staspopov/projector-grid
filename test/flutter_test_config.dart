@@ -28,6 +28,17 @@ void verifyNoNetworkAccess() {
   expect(attempts, isEmpty, reason: 'Unexpected network access');
 }
 
+// Only the OSC smoke test opts into one ephemeral IPv4 loopback listener.
+// Capture the actual bound port without releasing and reserving it again.
+final _receiverKey = Object();
+
+Future<int> startLoopbackReceiver(Future<void> Function() start) async {
+  final receiver = Completer<int>();
+  await runZoned(start, zoneValues: {_receiverKey: receiver});
+  if (!receiver.isCompleted) throw StateError('No loopback receiver');
+  return receiver.future;
+}
+
 final class _TestIO extends DatagramOverrides {
   final denied = <String>[];
   final _profile = appConfigFilePath('');
@@ -99,6 +110,15 @@ final class _TestIO extends DatagramOverrides {
     InternetAddress address,
     int port,
   ) async {
+    final receiver = Zone.current[_receiverKey] as Completer<int>?;
+    if (receiver != null &&
+        !receiver.isCompleted &&
+        address == InternetAddress.loopbackIPv4 &&
+        port == 0) {
+      final socket = await RawDatagramSocket.bind(address, 0);
+      receiver.complete(socket.port);
+      return socket;
+    }
     // Model an offline host without binding a socket or joining multicast.
     throw const SocketException('UDP unavailable in tests');
   }

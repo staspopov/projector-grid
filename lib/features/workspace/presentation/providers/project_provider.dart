@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../../core/services/app_config_dir.dart';
+import '../../../../core/services/mac_project_files.dart';
 import '../../domain/log_event.dart';
 import '../../domain/projector_group.dart';
 import '../../domain/projector_node.dart';
@@ -139,9 +140,13 @@ class ProjectStateNotifier extends _$ProjectStateNotifier {
 
   Future<bool> pickAndOpenProject() => changeProject();
 
-  Future<String> readProjectFile(String path) => File(path).readAsString();
+  MacProjectFiles? get macFiles => Platform.isMacOS ? MacProjectFiles() : null;
 
-  Future<String?> pickProjectPath() => showProjectOpenDialog();
+  Future<String> readProjectFile(String path) =>
+      macFiles?.read(path) ?? File(path).readAsString();
+
+  Future<String?> pickProjectPath() =>
+      macFiles?.pick() ?? showProjectOpenDialog();
 
   // Hold one guard from the first dialog until the final file operation.
   // Only a confirmation handled here can request a nested save.
@@ -198,7 +203,12 @@ class ProjectStateNotifier extends _$ProjectStateNotifier {
       _installProject(nodes: [], groups: [], tasks: []);
       return true;
     }
-    final selected = path ?? await pickProjectPath();
+    final String? selected;
+    try {
+      selected = path ?? await pickProjectPath();
+    } on FileSystemException {
+      return _openFailed('Cannot access the selection. Choose the file again.');
+    }
     if (selected == null || !ref.mounted) return false;
     return _openFile(selected, ready);
   });
@@ -306,12 +316,13 @@ class ProjectStateNotifier extends _$ProjectStateNotifier {
 
   Future<bool> _save({bool saveAs = false}) async {
     final session = state.sessionId;
+    final access = macFiles;
     try {
       var path = state.currentFilePath;
       if (saveAs || path == null) {
-        final selected = await pickSavePath(
-          path == null ? 'project.pgrid' : _fileName(path),
-        );
+        final name = path == null ? 'project.pgrid' : _fileName(path);
+        final selected =
+            await (access?.pickDestination(name) ?? pickSavePath(name));
         if (selected == null || !_sameSession(session)) {
           return false;
         }
@@ -319,7 +330,7 @@ class ProjectStateNotifier extends _$ProjectStateNotifier {
             ? selected
             : '$selected.pgrid';
       }
-      return await _writeToFile(path, session);
+      return await _writeToFile(path, session, access);
     } catch (_) {
       if (_sameSession(session)) {
         // File and encoder exceptions can contain paths, JSON and credentials.
@@ -329,6 +340,9 @@ class ProjectStateNotifier extends _$ProjectStateNotifier {
         );
       }
       return false;
+    } finally {
+      // Also release a panel grant if encoding or session validation failed.
+      if (access != null) await access.end();
     }
   }
 
@@ -423,7 +437,11 @@ if (\$r -eq 'OK') { Write-Output \$dialog.FileName }
     return null;
   }
 
-  Future<bool> _writeToFile(String path, int session) async {
+  Future<bool> _writeToFile(
+    String path,
+    int session,
+    MacProjectFiles? access,
+  ) async {
     final workspace = ref.read(workspaceProvider.notifier);
     final revision = workspace.revision;
     final nodes = ref.read(workspaceProvider);
@@ -439,7 +457,20 @@ if (\$r -eq 'OK') { Write-Output \$dialog.FileName }
       'scheduledTasks': tasks.map(_scheduledTaskToJson).toList(),
     });
 
-    await _replaceFile(path, json, session);
+    final staging = access == null
+        ? null
+        : await access.replacementDirectory(path);
+    await _replaceFile(path, json, session, staging);
+    if (access != null && !await access.end(saved: true)) {
+      // The rename committed. Do not claim that a failed bookmark refresh
+      // left the old bytes intact or allow a pending exit to discard edits.
+      if (_sameSession(session)) {
+        state = state.copyWith(
+          fileError: 'Project written, but access could not be restored. Choose the file again.',
+        );
+      }
+      return false;
+    }
     if (!_sameSession(session)) return false;
     _savedRevision = revision;
     _savedTasks = tasks;
@@ -453,9 +484,14 @@ if (\$r -eq 'OK') { Write-Output \$dialog.FileName }
     return true;
   }
 
-  Future<void> _replaceFile(String path, String json, int session) async {
-    final parent = File(path).parent;
-    await parent.create(recursive: true);
+  Future<void> _replaceFile(
+    String path,
+    String json,
+    int session,
+    Directory? staging,
+  ) async {
+    final parent = staging ?? File(path).parent;
+    if (staging == null) await parent.create(recursive: true);
     final random = Random.secure();
     final suffix = base64Url.encode(
       List.generate(12, (_) => random.nextInt(256)),
@@ -475,7 +511,7 @@ if (\$r -eq 'OK') { Write-Output \$dialog.FileName }
       if (!_sameSession(session)) {
         throw StateError('Project changed during save');
       }
-      // Same-directory rename uses MoveFileExW with REPLACE_EXISTING on
+      // Same-volume rename uses MoveFileExW with REPLACE_EXISTING on
       // Windows and rename(2) on macOS. Never unlink the destination first.
       await temp.rename(path);
     } catch (_) {
@@ -624,6 +660,8 @@ if (\$r -eq 'OK') { Write-Output \$dialog.FileName }
       final file = File(_recentProjectsPath);
       if (!file.existsSync()) return [];
       final list = jsonDecode(file.readAsStringSync()) as List<dynamic>;
+      // Sandboxed files may be invisible until Open resolves their bookmarks.
+      if (macFiles != null) return List<String>.from(list);
       return list.cast<String>().where((p) => File(p).existsSync()).toList();
     } catch (_) {
       return [];

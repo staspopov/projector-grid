@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import '../../../../core/services/product_licenses.dart';
 import '../../../../core/services/release_channel.dart';
 
 class AppAboutDialog extends StatefulWidget {
@@ -11,7 +12,6 @@ class AppAboutDialog extends StatefulWidget {
 }
 
 class _AppAboutDialogState extends State<AppAboutDialog> {
-  static const _author = 'Aleksei Vlasov';
   static const _description =
       'Desktop application for controlling and monitoring projectors.';
 
@@ -101,22 +101,9 @@ class _AppAboutDialogState extends State<AppAboutDialog> {
 
                   const SizedBox(height: 12),
 
-                  // Author
-                  Row(
-                    children: [
-                      Text(
-                        'Author  ',
-                        style: textTheme.bodySmall?.copyWith(
-                          color: colorScheme.onSurface.withValues(alpha: 0.45),
-                        ),
-                      ),
-                      Text(
-                        _author,
-                        style: textTheme.bodySmall?.copyWith(
-                          color: colorScheme.onSurface.withValues(alpha: 0.75),
-                        ),
-                      ),
-                    ],
+                  Text(
+                    'Published by Projector Control Team',
+                    style: textTheme.bodySmall,
                   ),
 
                   const SizedBox(height: 24),
@@ -126,9 +113,8 @@ class _AppAboutDialogState extends State<AppAboutDialog> {
                     alignment: WrapAlignment.spaceBetween,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      // Copyright
                       Text(
-                        '© 2025-2026',
+                        'GNU GPL v3',
                         style: textTheme.bodySmall?.copyWith(
                           color: colorScheme.onSurface.withValues(alpha: 0.4),
                         ),
@@ -141,6 +127,7 @@ class _AppAboutDialogState extends State<AppAboutDialog> {
                             context: context,
                             applicationName: appName,
                             applicationVersion: _version,
+                            applicationLegalese: productNotice,
                           );
                         },
                         child: const Text('View Licenses'),

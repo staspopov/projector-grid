@@ -1031,7 +1031,9 @@ void main() {
         ],
       }),
     );
-    await controller.openProject(b.path);
+    final original = b.readAsBytesSync();
+    expect(await controller.openProject(b.path), isTrue);
+    expect(b.readAsBytesSync(), original);
     expect(nodes(), hasLength(18));
     expect(nodes().every((n) => n.brand == ProjectorBrand.christie), isTrue);
     for (final version in [null, 1, 2]) {

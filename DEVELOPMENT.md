@@ -1,6 +1,6 @@
 # Development Guide
 
-This document covers how to set up the development environment, understand the codebase, and contribute to Projector Grid.
+This document covers how to set up the development environment, understand the codebase, and contribute to Projector Control.
 
 ## Prerequisites
 
@@ -95,8 +95,8 @@ Key providers:
 
 Project state is saved as JSON in the platform config directory:
 
-- Windows: `%APPDATA%\ProjectorGrid\`
-- macOS: `~/Library/Application Support/ProjectorGrid/`
+- Windows: `%APPDATA%\ProjectorControl\`
+- macOS: `~/Library/Application Support/ProjectorControl/`
 
 ## Development Workflow
 
@@ -118,7 +118,7 @@ git ls-files --others --exclude-standard -- '*.g.dart' '*.freezed.dart' # must p
 flutter analyze --no-pub --no-fatal-warnings --no-fatal-infos
 flutter test --no-pub
 flutter build windows --release --no-pub
-(Get-Item build/windows/x64/runner/Release/projector_grid.exe).Length # must be positive
+(Get-Item build/windows/x64/runner/Release/projector_control.exe).Length # must be positive
 git diff --exit-code HEAD -- pubspec.lock
 ```
 
@@ -212,8 +212,16 @@ flutter build windows --release --no-pub --build-name=1.4.5 --build-number=2 --d
 
 Each Windows build replaces the previous output. Package or inspect it before
 switching channels. CMake reads Flutter's encoded Dart defines to select the
-EXE resources. Keep the existing Beta installer AppId and use the matching
-Beta number for packaging.
+EXE resources. Use the matching Beta number for packaging. Keep these
+Windows installer IDs stable across future versions of each channel:
+
+- Projector Control — 83AB4A62-E126-49B8-818A-C9F5FFD4B7E5
+- Projector Control Beta — 38D306AB-FCD6-4548-8B4B-85FCF1F2CF78
+
+Start with a separate build directory. Packaging rejects a legacy EXE.
+Confirm the macOS bundle identifiers below before distribution. Before
+publishing, verify access to corresponding source for the exact build SHA,
+including build scripts and license notices.
 
 macOS ARM64 (Bash, with ARM64-only builds enabled as above):
 
@@ -225,13 +233,13 @@ PROJECTOR_GRID_BETA=1.4.5-beta.2 bash tool/build_macos_beta.sh
 The wrapper derives both version fields and the Dart define from one label.
 It passes the Beta selection only to this Xcode invocation. The embed phase
 rejects mismatched names, identifiers, icon sets or Beta versions before signing.
-PR validation builds both apps and packages only Projector Grid Beta.app for
+PR validation builds both apps and packages only Projector Control Beta.app for
 internal testing.
 
 | Channel | App | macOS bundle ID | Profile directory |
 |---|---|---|---|
-| Regular | Projector Grid | com.projectorGrid.projectorGrid | ProjectorGrid |
-| Beta | Projector Grid Beta | com.projectorGrid.projectorGrid.beta | ProjectorGridBeta |
+| Regular | Projector Control | io.github.staspopov.projectorcontrol | ProjectorControl |
+| Beta | Projector Control Beta | io.github.staspopov.projectorcontrol.beta | ProjectorControlBeta |
 
 Profiles live under APPDATA on Windows and Library/Application Support in the
 sandbox home on macOS. The bundle ID also separates standard UserDefaults and
@@ -258,7 +266,7 @@ of external project files, since opening the same path shares the same file.
    The source SHA identifies the checkout. The tag points to the destination
    default branch commit. Only the installer is uploaded.
 4. Verify the prerelease flag, unchanged Latest, release notes, SHA and single
-   `ProjectorGrid_Setup_1.4.5-beta.N.exe` asset. Compare its SHA-256 with the
+   `ProjectorControl_Setup_1.4.5-beta.N.exe` asset. Compare its SHA-256 with the
    packaging log. A failed upload may leave a reserved tag and private draft.
    Inspect these manually. A retry uses a new number without replacing assets.
 
@@ -266,18 +274,19 @@ For local checks run `python -B -m unittest discover -s tool -p test_publish_bet
 and the Windows validation steps above. For example, after resolving dependencies:
 
 ```powershell
-flutter build windows --release --no-pub --build-name=1.4.5 --build-number=1 --dart-define=PROJECTOR_GRID_BETA=1.4.5-beta.1
-./tool/package_windows.ps1 -Version 1.4.5 -BetaNumber 1 -Compiler $compiler
+flutter build windows --release --no-pub --build-name=1.4.5 --build-number=2 --dart-define=PROJECTOR_GRID_BETA=1.4.5-beta.2
+./tool/package_windows.ps1 -Version 1.4.5 -BetaNumber 2 -Compiler $compiler
 ```
 
 Set `$compiler` to Inno Setup 6 ISCC.exe. Before packaging, the EXE reports
 its compiled channel and exact Beta label via a temporary file within 30 seconds.
 The probe exits before loading preferences or showing the workspace.
- Beta updates are manual. In an isolated
-Windows VM install Stable, Beta 1 and Beta 2 in order. Check two uninstall entries,
-shortcuts, independent window geometry and recent project lists, and preservation
-of Beta preferences across upgrades. Open copies of projects only. Remove Beta
-and confirm Stable is intact. Never rename a Beta installer to ship Stable.
+Beta updates are manual. In an isolated Windows VM with legacy installations,
+install Projector Control and its Beta as two new products. Check separate
+uninstall entries, shortcuts, window geometry and recent project lists.
+Ensure both start with empty profiles and leave legacy profiles untouched.
+Open copies of projects only. Remove Beta and confirm all other installations
+are intact. Never rename a Beta installer to ship Stable.
 
 ## Building for Release
 

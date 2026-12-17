@@ -53,10 +53,10 @@ END
 // Icon with lowest ID value placed first to ensure application icon
 // remains consistent on all systems.
 #ifdef PROJECTOR_GRID_BETA
-#define APP_NAME "Projector Grid Beta"
+#define APP_NAME "Projector Control Beta"
 IDI_APP_ICON ICON "resources\\app_icon_beta.ico"
 #else
-#define APP_NAME "Projector Grid"
+#define APP_NAME "Projector Control"
 IDI_APP_ICON ICON "resources\\app_icon.ico"
 #endif
 
@@ -95,12 +95,12 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "" "\0"
+            VALUE "CompanyName", "Projector Control Team" "\0"
             VALUE "FileDescription", APP_NAME "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "projector_grid" "\0"
-            VALUE "LegalCopyright", "" "\0"
-            VALUE "OriginalFilename", "projector_grid.exe" "\0"
+            VALUE "InternalName", "projector_control" "\0"
+            VALUE "LegalCopyright", "Original work (c) 2025-2026 Aleksei Vlasov. See Licenses." "\0"
+            VALUE "OriginalFilename", "projector_control.exe" "\0"
             VALUE "ProductName", APP_NAME "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END

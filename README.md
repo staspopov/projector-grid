@@ -1,15 +1,21 @@
-[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-green.svg)](https://www.gnu.org/licenses/gpl-3.0) [![Gumroad](https://img.shields.io/badge/GUMROAD-36a9ae?style=for-the-badge&logo=gumroad&logoColor=white)](https://projectorhub.gumroad.com/l/projectorgrid)
+# Projector Control
 
-# Projector Grid
+Projector Control is a desktop application for monitoring and controlling Panasonic
+and Christie projectors. Projector Control Team publishes the regular and Beta
+channels for Windows x64 and macOS Apple Silicon.
 
-Projector Grid is a free, open-source desktop application for controlling and monitoring multiple Panasonic projectors over a local network, with native builds for Windows and macOS.
+## Installation and support
 
-With Projector Grid, you can manage an entire projector rig from one place - monitor live status, send commands, adjust image settings, and automate your workflow through OSC integration.
+[Release downloads](https://github.com/staspopov/projector-grid-releases/releases)
+may also contain older Projector Grid installers. Choose only packages named
+Projector Control for your platform and channel. If none are listed, see the
+[build instructions](DEVELOPMENT.md). Report problems in
+[Issues](https://github.com/staspopov/projector-grid/issues).
 
-## Download the latest release
-
-- [Download for Windows](https://github.com/zap-syr/projector-grid/releases/download/v1.4.0/ProjectorGrid_Setup_1.4.0.exe)
-- [Download for macOS (Universal)](https://github.com/zap-syr/projector-grid/releases/download/v1.4.0/ProjectorGrid-macOS-1.4.0.dmg)
+Both channels install independently with empty profiles. They do not upgrade
+Projector Grid or import its settings, recent files or startup project. Open a
+copy of an existing .pgrid file explicitly. The format remains v3 and saving
+to the original path changes the same file for every installation.
 
 ## Main features
 
@@ -31,14 +37,10 @@ With Projector Grid, you can manage an entire projector rig from one place - mon
 
 - **Auto-discovery** - scan your local subnet to find projectors automatically without entering IPs manually.
 
-![Control Window](https://github.com/zap-syr/projector-grid/blob/main/.github/aux-images/control.png)
-
-![App Overview](https://github.com/zap-syr/projector-grid/blob/main/.github/aux-images/app-overview.png)
-
 ## System requirements
 
 - **Windows**: Windows 10 (64-bit) or later
-- **macOS**: macOS 12 (Monterey) or later - Universal binary (Intel and Apple Silicon)
+- **macOS**: macOS 12 (Monterey) or later - Apple Silicon (ARM64)
 - A local network connection to your projectors (NTCONTROL/TCP); OSC integration additionally requires UDP access on your configured port
 
 ## Contributing
@@ -49,10 +51,10 @@ If you'd like to contribute code, please open an issue to discuss before submitt
 
 Information about the project setup can be found in the [development documentation](./DEVELOPMENT.md)
 
-## Issues
+## License and modifications
 
-Found a bug, have a feature request, or noticed that a command doesn't work on your projector model? [Open an issue](https://github.com/zap-syr/projector-grid/issues/new). Most commands are shared across Panasonic projector models, so model-specific compatibility reports are especially welcome.
-
-## License
-
-This project is licensed under the terms of the GNU GPL v3.
+Based on [Projector Grid](https://github.com/zap-syr/projector-grid) by Aleksei
+Vlasov, © 2025-2026. Modified on 2026-12-17 for independent installation,
+branding and separate profiles. Distributed under the [GNU GPL v3](LICENSE.md)
+without warranty. See **About → View Licenses** for the license text, attribution
+and third-party notices.

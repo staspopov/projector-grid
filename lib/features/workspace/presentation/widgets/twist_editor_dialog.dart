@@ -90,7 +90,7 @@ class _TwistEditorDialogState extends ConsumerState<TwistEditorDialog> {
               padding: const EdgeInsets.all(16),
               child: Text(
                 '${widget.node.name} · ${widget.node.ipAddress}\n'
-                'Projector Grid Live will update the selected slot as you move the top-left corner.',
+                'Live editing will update the selected slot as you move the top-left corner.',
               ),
             ),
             for (final slot in slots)

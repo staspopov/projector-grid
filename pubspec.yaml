@@ -8,7 +8,7 @@ flutter_launcher_icons:
     image_path: "assets/launcher_icon/app_icon.png"
 
 name: projector_grid
-description: "Desktop app for controlling and monitoring projectors over NTCONTROL/TCP."
+description: "Projector Control monitors and controls Panasonic and Christie projectors."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -84,6 +84,7 @@ flutter:
 
   # To add assets to your application, add an assets section, like this:
   assets:
+    - LICENSE.md
     - assets/icons/lens_shift/
     - assets/icons/test_patterns/
 

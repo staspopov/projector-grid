@@ -5,7 +5,7 @@ const String oscReferenceHtml = '''<!DOCTYPE html>
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>OSC Reference — Projector Grid</title>
+  <title>OSC Reference — Projector Control</title>
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -175,7 +175,7 @@ const String oscReferenceHtml = '''<!DOCTYPE html>
 <div class="page">
 
   <h1>OSC Reference</h1>
-  <p class="subtitle">Projector Grid — Open Sound Control integration guide</p>
+  <p class="subtitle">Projector Control — Open Sound Control integration guide</p>
 
   <nav>
     <p>Contents</p>

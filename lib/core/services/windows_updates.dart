@@ -44,7 +44,7 @@ class WindowsUpdates {
         final request = await client.getUrl(endpoint);
         request.followRedirects = false;
         request.headers.set('Accept', 'application/vnd.github+json');
-        request.headers.set('User-Agent', 'ProjectorGrid');
+        request.headers.set('User-Agent', 'ProjectorControl');
         final response = await request.close();
         if (response.statusCode != HttpStatus.ok) return null;
         final release = jsonDecode(await utf8.decoder.bind(response).join());
@@ -74,7 +74,7 @@ class WindowsUpdates {
     if (order <= 0) return null;
 
     final version = tag.startsWith('v') ? tag.substring(1) : tag;
-    final file = 'ProjectorGrid_Setup_$version.exe';
+    final file = 'ProjectorControl_Setup_$version.exe';
     final url = Uri.https(
       'github.com',
       '/$repository/releases/download/$tag/$file',

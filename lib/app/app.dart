@@ -52,7 +52,7 @@ class _MyAppState extends ConsumerState<MyApp> {
     _announcedVersion = release.version;
     messenger.showSnackBar(
       SnackBar(
-        content: Text('Projector Grid ${release.version} is available'),
+        content: Text('$appName ${release.version} is available'),
         action: SnackBarAction(
           label: 'Download',
           onPressed: () async {

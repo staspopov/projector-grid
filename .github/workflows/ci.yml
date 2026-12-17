@@ -64,8 +64,12 @@ jobs:
       - name: Verify executable
         shell: pwsh
         run: |
-          $exe = Get-Item -LiteralPath 'build/windows/x64/runner/Release/projector_grid.exe' -ErrorAction Stop
+          $exe = Get-Item -LiteralPath 'build/windows/x64/runner/Release/projector_control.exe' -ErrorAction Stop
           if ($exe.Length -eq 0) { throw 'Empty executable' }
+          if ($exe.VersionInfo.ProductName -cne 'Projector Control' -or
+              $exe.VersionInfo.CompanyName -cne 'Projector Control Team') {
+            throw 'Unexpected Windows product identity'
+          }
           $exe.VersionInfo.ProductVersion
 
       - name: Verify lockfile

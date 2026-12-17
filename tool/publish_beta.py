@@ -49,7 +49,7 @@ def api(path, method="GET", data=None):
     target = release_repository()
     upload = isinstance(data, bytes)
     host = "uploads.github.com" if upload else "api.github.com"
-    headers = {"User-Agent": "ProjectorGrid-Beta",
+    headers = {"User-Agent": "ProjectorControl-Beta",
                "Content-Type": "application/octet-stream" if upload else "application/json"}
     if os.environ.get("DRY_RUN") == "false":
         headers["Authorization"] = "Bearer " + os.environ["RELEASE_TOKEN"]
@@ -102,7 +102,7 @@ def publish(version, number, body, installer):
     target_sha = api("/commits?per_page=1")[0]["sha"]
     api("/git/refs", "POST", {"ref": f"refs/tags/{tag}", "sha": target_sha})
     draft = api("/releases", "POST", {
-        "tag_name": tag, "name": f"Projector Grid {tag}", "body": body,
+        "tag_name": tag, "name": f"Projector Control {tag}", "body": body,
         "draft": True, "prerelease": True, "make_latest": "false",
     })
     path = f"/releases/{draft['id']}"
@@ -160,14 +160,14 @@ def main():
         print(f"Planned v{version}-beta.{number}")
     elif mode == "artifact" and dry:
         number = int(env["BETA_NUMBER"])
-        stage_artifact(Path(f"installer/output/ProjectorGrid_Setup_{version}-beta.{number}.exe"),
+        stage_artifact(Path(f"installer/output/ProjectorControl_Setup_{version}-beta.{number}.exe"),
                        Path(env["RUNNER_TEMP"]), env["INSTALLER_SHA256"],
                        env["GITHUB_SHA"], Path(env["GITHUB_STEP_SUMMARY"]))
     elif mode == "publish" and not dry:
         number = int(env["BETA_NUMBER"])
         body = Path(env["RUNNER_TEMP"], "beta-notes.md").read_text(encoding="utf-8")
         publish(version, number, body,
-                Path(f"installer/output/ProjectorGrid_Setup_{version}-beta.{number}.exe"))
+                Path(f"installer/output/ProjectorControl_Setup_{version}-beta.{number}.exe"))
     else:
         raise ValueError("Publication disabled")
 

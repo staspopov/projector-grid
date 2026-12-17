@@ -23,10 +23,12 @@ void main(List<String> args) {
 
   if (mac) {
     final expected = <String, String>{
-      'PRODUCT_NAME': beta.isEmpty ? 'Projector Grid' : 'Projector Grid Beta',
+      'PRODUCT_NAME': beta.isEmpty
+          ? 'Projector Control'
+          : 'Projector Control Beta',
       'PRODUCT_BUNDLE_IDENTIFIER': beta.isEmpty
-          ? 'com.projectorGrid.projectorGrid'
-          : 'com.projectorGrid.projectorGrid.beta',
+          ? 'io.github.staspopov.projectorcontrol'
+          : 'io.github.staspopov.projectorcontrol.beta',
       'ASSETCATALOG_COMPILER_APPICON_NAME': beta.isEmpty
           ? 'AppIcon'
           : 'AppIconBeta',

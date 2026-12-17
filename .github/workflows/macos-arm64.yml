@@ -75,11 +75,13 @@ jobs:
       - name: Check regular macOS identity
         run: |
           flutter build macos --release --no-pub
-          app="build/macos/Build/Products/Release/Projector Grid.app"
+          app="build/macos/Build/Products/Release/Projector Control.app"
           info="$app/Contents/Info.plist"
           plist=/usr/libexec/PlistBuddy
-          test "$("$plist" -c 'Print :CFBundleIdentifier' "$info")" = com.projectorGrid.projectorGrid
-          test "$("$plist" -c 'Print :CFBundleName' "$info")" = "Projector Grid"
+          test "$("$plist" -c 'Print :CFBundleIdentifier' "$info")" = io.github.staspopov.projectorcontrol
+          test "$("$plist" -c 'Print :CFBundleExecutable' "$info")" = "Projector Control"
+          test "$("$plist" -c 'Print :CFBundleName' "$info")" = "Projector Control"
+          test "$("$plist" -c 'Print :CFBundleDisplayName' "$info")" = "Projector Control"
           version="$("$plist" -c 'Print :CFBundleShortVersionString' "$info")"
           build="$("$plist" -c 'Print :CFBundleVersion' "$info")"
           grep -Fx "version: $version+$build" pubspec.yaml
@@ -96,17 +98,19 @@ jobs:
 
       - name: Verify architecture, version, signature and sandbox
         run: |
-          app="build/macos/Build/Products/Release/Projector Grid Beta.app"
+          app="build/macos/Build/Products/Release/Projector Control Beta.app"
           info="$app/Contents/Info.plist"
           plist=/usr/libexec/PlistBuddy
           executable="$("$plist" -c 'Print :CFBundleExecutable' "$info")"
+          test "$executable" = "Projector Control Beta"
           test "$(lipo -archs "$app/Contents/MacOS/$executable")" = arm64
           test "$(lipo -archs "$app/Contents/Frameworks/App.framework/App")" = arm64
           version="$("$plist" -c 'Print :CFBundleShortVersionString' "$info")"
           build="$("$plist" -c 'Print :CFBundleVersion' "$info")"
           test "$version-beta.$build" = "$PROJECTOR_GRID_BETA"
-          test "$("$plist" -c 'Print :CFBundleIdentifier' "$info")" = com.projectorGrid.projectorGrid.beta
-          test "$("$plist" -c 'Print :CFBundleName' "$info")" = "Projector Grid Beta"
+          test "$("$plist" -c 'Print :CFBundleIdentifier' "$info")" = io.github.staspopov.projectorcontrol.beta
+          test "$("$plist" -c 'Print :CFBundleName' "$info")" = "Projector Control Beta"
+          test "$("$plist" -c 'Print :CFBundleDisplayName' "$info")" = "Projector Control Beta"
           icon="$("$plist" -c 'Print :CFBundleIconFile' "$info")"
           test "${icon%.icns}" = AppIconBeta
           test -s "$app/Contents/Resources/AppIconBeta.icns"
@@ -125,8 +129,8 @@ jobs:
           mkdir staging dist
           ditto "$APP" "staging/$(basename "$APP")"
           ln -s /Applications staging/Applications
-          dmg="ProjectorGrid-test-macOS-arm64-$PROJECTOR_GRID_BETA-$BUILD_ID.dmg"
-          hdiutil create -volname "Projector Grid Beta" -srcfolder staging -fs HFS+ -format UDZO "dist/$dmg"
+          dmg="ProjectorControl-test-macOS-arm64-$PROJECTOR_GRID_BETA-$BUILD_ID.dmg"
+          hdiutil create -volname "Projector Control Beta" -srcfolder staging -fs HFS+ -format UDZO "dist/$dmg"
           cd dist
           hdiutil verify "$dmg"
           shasum -a 256 "$dmg" > SHA256SUMS.txt
@@ -137,7 +141,7 @@ jobs:
       - name: Upload internal disk image and checksum
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ProjectorGrid-Beta-test-macOS-arm64-${{ env.BUILD_ID }}
+          name: ProjectorControl-Beta-test-macOS-arm64-${{ env.BUILD_ID }}
           path: |
             dist/*.dmg
             dist/SHA256SUMS.txt

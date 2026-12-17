@@ -6,7 +6,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/services/datagram_socket.dart';
+import '../../../../core/services/release_channel.dart';
 import '../providers/project_provider.dart';
+import '../widgets/beta_badge.dart';
 import '../widgets/shared_monitoring.dart';
 import '../widgets/top_menu_bar.dart';
 
@@ -144,6 +146,7 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
                     style: theme.textTheme.headlineMedium,
                   ),
                 ),
+                if (isBeta) const BetaBadge(),
                 if (widget.canResume)
                   TextButton.icon(
                     onPressed: _opening ? null : widget.onOpen,

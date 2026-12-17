@@ -27,6 +27,27 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_MINOR=${FLUTT
 target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_PATCH=${FLUTTER_VERSION_PATCH}")
 target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_BUILD=${FLUTTER_VERSION_BUILD}")
 
+# Use the encoded defines Flutter passes to the Dart compiler.
+get_directory_property(flutter_env DIRECTORY "${FLUTTER_MANAGED_DIR}"
+  DEFINITION FLUTTER_TOOL_ENVIRONMENT)
+list(FILTER flutter_env INCLUDE REGEX "^DART_DEFINES=")
+string(REGEX REPLACE "^DART_DEFINES=" "" defines "${flutter_env}")
+set(identity_script "${CMAKE_SOURCE_DIR}/../tool/build_identity.dart")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${identity_script}")
+get_directory_property(sdk DIRECTORY "${FLUTTER_MANAGED_DIR}" DEFINITION FLUTTER_ROOT)
+execute_process(
+  COMMAND "${sdk}/bin/cache/dart-sdk/bin/dart.exe" "${identity_script}" "${defines}"
+    "${FLUTTER_VERSION_MAJOR}.${FLUTTER_VERSION_MINOR}.${FLUTTER_VERSION_PATCH}"
+    "${FLUTTER_VERSION_BUILD}"
+  RESULT_VARIABLE result OUTPUT_VARIABLE channel
+)
+if(NOT result EQUAL 0 OR NOT channel MATCHES "^(Stable|Beta)$")
+  message(FATAL_ERROR "Cannot verify Flutter build identity")
+endif()
+if(channel STREQUAL "Beta")
+  target_compile_definitions(${BINARY_NAME} PRIVATE PROJECTOR_GRID_BETA)
+endif()
+
 # Disable Windows macros that collide with C++ standard library functions.
 target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 

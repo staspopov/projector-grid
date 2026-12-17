@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../../../core/services/release_channel.dart';
 import '../providers/app_settings_provider.dart';
 import '../providers/workspace_provider.dart';
 import 'add_projector_dialog.dart';
+import 'beta_badge.dart';
 import 'manage_groups_dialog.dart';
 import 'scheduled_tasks_dialog.dart';
 import 'shared_monitoring.dart';
@@ -13,8 +16,9 @@ class MainToolbar extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final isMonitoringView =
-        ref.watch(appSettingsProvider.select((s) => s.isMonitoringView));
+    final isMonitoringView = ref.watch(
+      appSettingsProvider.select((s) => s.isMonitoringView),
+    );
     final settingsNotifier = ref.read(appSettingsProvider.notifier);
     return Container(
       height: 48,
@@ -29,6 +33,7 @@ class MainToolbar extends ConsumerWidget {
       ),
       child: Row(
         children: [
+          if (isBeta) const BetaBadge(),
           if (onProjects != null)
             IconButton(
               tooltip: 'Projects',
@@ -44,13 +49,18 @@ class MainToolbar extends ConsumerWidget {
                 children: [
                   FilledButton.icon(
                     onPressed: () {
-                      final existingIps = ref.read(workspaceProvider).map((n) => n.ipAddress).toList();
+                      final existingIps = ref
+                          .read(workspaceProvider)
+                          .map((n) => n.ipAddress)
+                          .toList();
                       showDialog(
                         context: context,
                         builder: (context) => AddProjectorDialog(
                           existingIps: existingIps,
                           onAddProjectors: (projectors) {
-                            ref.read(workspaceProvider.notifier).addProjectors(projectors);
+                            ref
+                                .read(workspaceProvider.notifier)
+                                .addProjectors(projectors);
                           },
                         ),
                       );

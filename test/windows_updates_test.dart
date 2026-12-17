@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:projector_grid/core/services/release_channel.dart';
 import 'package:projector_grid/core/services/windows_updates.dart';
 
 void main() {
@@ -27,7 +28,7 @@ void main() {
     () {
       expect(
         updates.fromRelease('1.9.9+10', release)?.download.toString(),
-        url,
+        isBeta ? isNull : equals(url),
       );
       expect(updates.fromRelease('1.10.0', release), isNull);
       expect(updates.fromRelease('2.0.0', release), isNull);

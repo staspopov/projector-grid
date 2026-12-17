@@ -34,11 +34,34 @@ void main() {
     }
   });
 
+  test('macOS isolates settings, geometry and recent projects', () {
+    const base = 'home/Library/Application Support/ProjectorGrid';
+    expect(macConfigDirectory('home', beta: false), base);
+    expect(macConfigDirectory('home', beta: true), '${base}Beta');
+    if (!Platform.isMacOS) return;
+    final folder = isBeta ? 'ProjectorGridBeta' : 'ProjectorGrid';
+    for (final name in [
+      'recent.json',
+      'window_prefs.json',
+      'app_settings.json',
+    ]) {
+      expect(
+        appConfigFilePath(name),
+        '${Platform.environment['HOME']}/Library/Application Support/$folder/$name',
+      );
+    }
+  });
+
   test('Beta shows version and never offers Stable updates', () {
     expect(const WindowsUpdates('owner/releases').enabled, !isBeta);
+    const version = String.fromEnvironment('FLUTTER_BUILD_NAME');
     expect(
       appTitle,
-      isBeta ? 'Projector Grid Beta $betaVersion' : 'Projector Grid',
+      isBeta
+          ? 'Projector Grid Beta $betaVersion'
+          : version.isEmpty
+          ? 'Projector Grid'
+          : 'Projector Grid $version',
     );
   });
 }

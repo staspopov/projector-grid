@@ -13,7 +13,9 @@ concurrency:
 
 jobs:
   macos:
-    name: macOS ARM64 validation and internal DMG
+    name: macOS ARM64 validation and internal Beta DMG
+    env:
+      PROJECTOR_GRID_BETA: 1.4.5-beta.2
     runs-on: macos-15
     timeout-minutes: 35
     defaults:
@@ -67,14 +69,34 @@ jobs:
       - name: Run all tests
         run: flutter test --no-pub
 
-      - name: Compile macOS release
+      - name: Test Beta profile and startup
+        run: flutter test --no-pub --dart-define="PROJECTOR_GRID_BETA=$PROJECTOR_GRID_BETA" test/release_channel_test.dart test/widget_test.dart test/project_lifecycle_test.dart
+
+      - name: Check regular macOS identity
         run: |
           flutter build macos --release --no-pub
+          app="build/macos/Build/Products/Release/Projector Grid.app"
+          info="$app/Contents/Info.plist"
+          plist=/usr/libexec/PlistBuddy
+          test "$("$plist" -c 'Print :CFBundleIdentifier' "$info")" = com.projectorGrid.projectorGrid
+          test "$("$plist" -c 'Print :CFBundleName' "$info")" = "Projector Grid"
+          version="$("$plist" -c 'Print :CFBundleShortVersionString' "$info")"
+          build="$("$plist" -c 'Print :CFBundleVersion' "$info")"
+          grep -Fx "version: $version+$build" pubspec.yaml
+          icon="$("$plist" -c 'Print :CFBundleIconFile' "$info")"
+          test "${icon%.icns}" = AppIcon
+          test -s "$app/Contents/Resources/AppIcon.icns"
+          codesign --verify --deep --strict --verbose=2 "$app"
+
+      - name: Compile macOS Beta release
+        run: |
+          bash tool/build_macos_beta.sh
+          git diff --exit-code HEAD -- macos/Runner/Assets.xcassets
           git diff --exit-code HEAD -- pubspec.lock
 
       - name: Verify architecture, version, signature and sandbox
         run: |
-          app="build/macos/Build/Products/Release/Projector Grid.app"
+          app="build/macos/Build/Products/Release/Projector Grid Beta.app"
           info="$app/Contents/Info.plist"
           plist=/usr/libexec/PlistBuddy
           executable="$("$plist" -c 'Print :CFBundleExecutable' "$info")"
@@ -82,7 +104,12 @@ jobs:
           test "$(lipo -archs "$app/Contents/Frameworks/App.framework/App")" = arm64
           version="$("$plist" -c 'Print :CFBundleShortVersionString' "$info")"
           build="$("$plist" -c 'Print :CFBundleVersion' "$info")"
-          grep -Fx "version: $version+$build" pubspec.yaml
+          test "$version-beta.$build" = "$PROJECTOR_GRID_BETA"
+          test "$("$plist" -c 'Print :CFBundleIdentifier' "$info")" = com.projectorGrid.projectorGrid.beta
+          test "$("$plist" -c 'Print :CFBundleName' "$info")" = "Projector Grid Beta"
+          icon="$("$plist" -c 'Print :CFBundleIconFile' "$info")"
+          test "${icon%.icns}" = AppIconBeta
+          test -s "$app/Contents/Resources/AppIconBeta.icns"
           description="$("$plist" -c 'Print :NSLocalNetworkUsageDescription' "$info")"
           test -n "$description"
           codesign --verify --deep --strict --verbose=2 "$app"
@@ -92,15 +119,14 @@ jobs:
             test "$("$plist" -c "Print :com.apple.security.$key" "$RUNNER_TEMP/signed.plist")" = true
           done
           echo "APP=$app" >> "$GITHUB_ENV"
-          echo "VERSION=$version" >> "$GITHUB_ENV"
 
       - name: Create and verify internal disk image
         run: |
           mkdir staging dist
-          ditto "$APP" "staging/Projector Grid.app"
+          ditto "$APP" "staging/$(basename "$APP")"
           ln -s /Applications staging/Applications
-          dmg="ProjectorGrid-test-macOS-arm64-$VERSION-$BUILD_ID.dmg"
-          hdiutil create -volname "Projector Grid Test" -srcfolder staging -fs HFS+ -format UDZO "dist/$dmg"
+          dmg="ProjectorGrid-test-macOS-arm64-$PROJECTOR_GRID_BETA-$BUILD_ID.dmg"
+          hdiutil create -volname "Projector Grid Beta" -srcfolder staging -fs HFS+ -format UDZO "dist/$dmg"
           cd dist
           hdiutil verify "$dmg"
           shasum -a 256 "$dmg" > SHA256SUMS.txt
@@ -111,7 +137,7 @@ jobs:
       - name: Upload internal disk image and checksum
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ProjectorGrid-test-macOS-arm64-${{ env.BUILD_ID }}
+          name: ProjectorGrid-Beta-test-macOS-arm64-${{ env.BUILD_ID }}
           path: |
             dist/*.dmg
             dist/SHA256SUMS.txt

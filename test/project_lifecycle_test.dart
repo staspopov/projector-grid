@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:projector_grid/app/app.dart';
 import 'package:projector_grid/core/services/app_config_dir.dart';
+import 'package:projector_grid/core/services/mac_project_files.dart';
 import 'package:projector_grid/features/workspace/presentation/providers/app_settings_provider.dart';
 import 'package:projector_grid/features/workspace/presentation/widgets/preferences_dialog.dart';
 import 'package:projector_grid/features/workspace/domain/projector_node.dart';
@@ -104,6 +105,10 @@ class _ProbedFile implements File {
 }
 
 class _CancelledDialogs extends ProjectStateNotifier {
+  bool useMacFiles = false;
+  @override
+  MacProjectFiles? get macFiles => useMacFiles ? MacProjectFiles() : null;
+
   String? openPath;
   final reads = <String>[];
   bool syncRead = false;
@@ -124,6 +129,7 @@ class _CancelledDialogs extends ProjectStateNotifier {
 
   @override
   Future<String?> pickProjectPath() async {
+    if (useMacFiles) return super.pickProjectPath();
     openAttempts++;
     return openPath;
   }
@@ -204,6 +210,7 @@ Map<String, dynamic> project(String name) => {
 };
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late ProviderContainer container;
   late _CancelledDialogs controller;
   late _OfflineWorkspace workspace;
@@ -422,6 +429,238 @@ void main() {
     move();
     workspace.undo();
     expect(current().isDirty, true);
+  });
+
+  group('macOS project channel', () {
+    const channel = MethodChannel('projector_grid/project_files');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    late Directory staging;
+    late List<String> calls;
+    late Set<String> bookmarks;
+    String? pick, destination;
+    bool? refresh;
+    bool denyStaging = false;
+
+    setUp(() {
+      controller.useMacFiles = true;
+      staging = a.parent.createTempSync('replacement-');
+      calls = [];
+      bookmarks = {};
+      pick = destination = null;
+      refresh = true;
+      denyStaging = false;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        final args = call.arguments as Map?;
+        final path = args?['path'] as String?;
+        switch (call.method) {
+          case 'open':
+            if (pick != null) bookmarks.add(pick!);
+            return pick;
+          case 'save':
+            return destination;
+          case 'beginAccess':
+            return bookmarks.contains(path);
+          case 'replacementDirectory':
+            if (denyStaging) throw PlatformException(code: 'secret');
+            return staging.path;
+          case 'endAccess':
+            if (args!['saved'] == true) {
+              if (refresh == null) throw PlatformException(code: 'secret');
+              if (refresh == false) return false;
+              bookmarks.add(path!);
+            }
+            return true;
+          default:
+            fail('Unexpected method');
+        }
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    });
+
+    test('cancel and Preferences selection do not install a project', () async {
+      expect(await controller.pickAndOpenProject(), false);
+      expect(await controller.saveProjectAs(), false);
+      pick = a.path;
+      expect(await controller.pickProjectPath(), a.path);
+      expect(current().currentFilePath, isNull);
+      expect(calls, ['open', 'save', 'open']);
+      expect(await controller.openProject(a.path), true);
+      expect(
+        await controller.openProject(current().recentProjects.first),
+        true,
+      );
+      expect(calls.skip(3), [
+        'beginAccess',
+        'endAccess',
+        'beginAccess',
+        'endAccess',
+      ]);
+    });
+
+    test(
+      'denial never reads an accessible path and manual selection recovers',
+      () async {
+        expect(await controller.openProject(a.path), false);
+        expect(current().currentFilePath, isNull);
+        expect(workspace.refreshes, isEmpty);
+        expect(calls, ['beginAccess']);
+        pick = a.path;
+        expect(await controller.pickAndOpenProject(), true);
+        final session = current().sessionId;
+        a.deleteSync();
+        expect(await controller.openProject(a.path), false);
+        expect(current().sessionId, session);
+        expect(calls.skip(1), [
+          'open',
+          'beginAccess',
+          'endAccess',
+          'beginAccess',
+          'endAccess',
+        ]);
+      },
+    );
+
+    test(
+      'first Save and overwrite work without sibling creation rights',
+      () async {
+        unnamedProject();
+        destination = '${a.parent.path}/new.pgrid';
+        final original = IOOverrides.current!;
+        int denied = 0;
+        Future<bool> limitedSave() => IOOverrides.runZoned(
+          controller.saveProject,
+          createFile: (path) {
+            final file = original.createFile(path);
+            if (file.parent.path == a.parent.path && path.endsWith('.tmp')) {
+              denied++;
+              throw const FileSystemException('Sibling creation denied');
+            }
+            return file;
+          },
+        );
+        controller.useMacFiles = false;
+        controller.savePath = destination;
+        expect(await limitedSave(), false);
+        expect(denied, 1);
+        expect(current().isDirty, true);
+        controller.useMacFiles = true;
+        expect(await limitedSave(), true);
+        move();
+        expect(await limitedSave(), true);
+        expect(denied, 1);
+        expect(staging.listSync(), isEmpty);
+        expect(await controller.openProject(destination!), true);
+        expect(nodes().first.x, 40);
+        expect(calls, [
+          'save',
+          'replacementDirectory',
+          'endAccess',
+          'beginAccess',
+          'replacementDirectory',
+          'endAccess',
+          'beginAccess',
+          'endAccess',
+        ]);
+      },
+    );
+
+    test(
+      'Save As keeps the pin and restores Recent in a fresh container',
+      () async {
+        pick = a.path;
+        final pinned = await controller.pickProjectPath();
+        final settings = container.read(appSettingsProvider.notifier);
+        expect(settings.setStartupProject(true, pinned!), true);
+        addTearDown(
+          () => File(appConfigFilePath('app_settings.json')).deleteSync(),
+        );
+        expect(await controller.openProject(pinned), true);
+        move();
+        destination = b.path;
+        expect(await controller.saveProjectAs(), true);
+        expect(current().currentFilePath, b.path);
+        final freshWorkspace = _OfflineWorkspace();
+        final fresh = ProviderContainer(
+          overrides: [
+            workspaceProvider.overrideWith(() => freshWorkspace),
+            projectStateProvider.overrideWith(
+              () => _CancelledDialogs()..useMacFiles = true,
+            ),
+          ],
+        );
+        freshWorkspace.container = fresh;
+        addTearDown(fresh.dispose);
+        fresh.listen(projectStateProvider, (_, _) {});
+        final startup = fresh.read(appSettingsProvider).startupProjectPath;
+        expect(startup, a.path);
+        final recent = fresh.read(projectStateProvider).recentProjects.first;
+        expect(recent, b.path);
+        final notifier = fresh.read(projectStateProvider.notifier);
+        calls.clear();
+        expect(await notifier.openProject(startup), true);
+        expect(fresh.read(workspaceProvider).first.x, 20);
+        expect(await notifier.openProject(recent), true);
+        expect(fresh.read(workspaceProvider).first.x, 40);
+        expect(calls, ['beginAccess', 'endAccess', 'beginAccess', 'endAccess']);
+      },
+    );
+
+    test(
+      'refused staging or rename keeps original, path, history and edits',
+      () async {
+        pick = a.path;
+        await controller.pickAndOpenProject();
+        move();
+        destination = b.path;
+        final original = b.readAsBytesSync();
+        denyStaging = true;
+        expect(await controller.saveProjectAs(), false);
+        expect(current().fileError, isNot(contains('secret')));
+        denyStaging = false;
+        final probe = _SaveProbe(staging)..failReplace = true;
+        expect(await probe.run(controller.saveProjectAs), false);
+        expect(probe.replacements, [b.path]);
+        expect(b.readAsBytesSync(), original);
+        expect(staging.listSync(), isEmpty);
+        expect(current().currentFilePath, a.path);
+        expect(current().isDirty && workspace.canUndo, true);
+        expect(bookmarks, {a.path});
+        expect(calls.skip(3), [
+          'save',
+          'replacementDirectory',
+          'endAccess',
+          'save',
+          'replacementDirectory',
+          'endAccess',
+        ]);
+      },
+    );
+
+    for (final failure in ['denied', 'channel error']) {
+      test(
+        'post-rename $failure blocks exit and reports committed bytes',
+        () async {
+          pick = a.path;
+          await controller.pickAndOpenProject();
+          move();
+          refresh = failure == 'denied' ? false : null;
+          expect(
+            await controller.confirmExit(() async => UnsavedChoice.save),
+            false,
+          );
+          expect(jsonDecode(a.readAsStringSync())['nodes'][0]['x'], 40);
+          expect(current().fileError, startsWith('Project written'));
+          expect(current().isDirty, true);
+          expect(calls.skip(3), [
+            'beginAccess',
+            'replacementDirectory',
+            'endAccess',
+          ]);
+        },
+      );
+    }
   });
 
   group('safe save', () {
@@ -854,6 +1093,12 @@ void main() {
   final titles = <String>[];
   int destroys = 0;
   Future<void> showApp(WidgetTester tester) async {
+    if (Platform.isMacOS) {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.menu,
+        (call) async => null,
+      );
+    }
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       const MethodChannel('window_manager'),
       (call) async {
@@ -872,6 +1117,18 @@ void main() {
       UncontrolledProviderScope(container: container, child: const MyApp()),
     );
     await tester.pump();
+  }
+
+  // Platform.isMacOS enables the native menu. Flutter tests otherwise
+  // default to Android, where platform-provided macOS items are invalid.
+  void testDesktop(String name, WidgetTesterCallback body) {
+    testWidgets(
+      name,
+      body,
+      variant: Platform.isMacOS
+          ? TargetPlatformVariant.only(TargetPlatform.macOS)
+          : const DefaultTestVariant(),
+    );
   }
 
   group('startup', () {
@@ -896,7 +1153,7 @@ void main() {
     });
 
     for (final mode in ['clean', 'legacy', 'disabled', 'bad flag']) {
-      testWidgets('$mode shows Projects without reads', (tester) async {
+      testDesktop('$mode shows Projects without reads', (tester) async {
         if (mode == 'legacy') {
           config.writeAsStringSync('{"pollingIntervalSeconds":37}');
           container.invalidate(appSettingsProvider);
@@ -930,7 +1187,7 @@ void main() {
       },
     );
 
-    testWidgets('Preferences stages selection and preserves it on cancel', (
+    testDesktop('Preferences stages selection and preserves it on cancel', (
       tester,
     ) async {
       await showApp(tester);
@@ -1010,7 +1267,7 @@ void main() {
       expect(AppSettings.isLocalProject('//server/file.pgrid'), false);
     });
 
-    testWidgets('pinned A wins over Recent B and opens just once', (
+    testDesktop('pinned A wins over Recent B and opens just once', (
       tester,
     ) async {
       final local = a.renameSync('${a.parent.path}/Зал один.pgrid');
@@ -1035,7 +1292,7 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
-    testWidgets('pending startup excludes manual transitions', (tester) async {
+    testDesktop('pending startup excludes manual transitions', (tester) async {
       pin(true, a.path);
       controller.readGate = Completer<String>();
       await showApp(tester);
@@ -1049,7 +1306,7 @@ void main() {
     });
 
     for (final failure in ['missing', 'broken', 'invalid']) {
-      testWidgets('$failure shows Projects and permits manual Open', (
+      testDesktop('$failure shows Projects and permits manual Open', (
         tester,
       ) async {
         pin(true, failure == 'invalid' ? 42 : a.path);
@@ -1084,7 +1341,7 @@ void main() {
     }
   });
 
-  testWidgets('failed Recent reopen shows a safe error and stays in Projects', (
+  testDesktop('failed Recent reopen shows a safe error and stays in Projects', (
     tester,
   ) async {
     await tester.runAsync(() => controller.openProject(a.path));
@@ -1127,7 +1384,7 @@ void main() {
     expect(workspace.canUndo && workspace.canRedo, isTrue);
   });
 
-  testWidgets(
+  testDesktop(
     'cancel, cancelled Save As and discard then cancel Open keep edits',
     (tester) async {
       await showApp(tester);
@@ -1158,7 +1415,7 @@ void main() {
     },
   );
 
-  testWidgets('Ctrl+Q stays open on Save As failure and shows a safe message', (
+  testDesktop('Ctrl+Q stays open on Save As failure and shows a safe message', (
     tester,
   ) async {
     await showApp(tester);
@@ -1181,7 +1438,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('window dirty marker follows undo and redo', (tester) async {
+  testDesktop('window dirty marker follows undo and redo', (tester) async {
     await showApp(tester);
     await tester.tap(find.text('New Project'));
     await tester.pumpAndSettle();
@@ -1200,7 +1457,7 @@ void main() {
   });
 
   for (final interrupt in ['cancel', 'inactive', 'undo']) {
-    testWidgets(
+    testDesktop(
       'card drag interrupted by $interrupt keeps next move independent',
       (tester) async {
         await showApp(tester);
@@ -1263,7 +1520,7 @@ void main() {
       },
     );
   }
-  testWidgets('canvas survives failure and resets on reopen and New', (
+  testDesktop('canvas survives failure and resets on reopen and New', (
     tester,
   ) async {
     await showApp(tester);

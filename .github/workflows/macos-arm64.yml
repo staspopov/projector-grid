@@ -1,0 +1,119 @@
+name: macOS Apple Silicon
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-arm64-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: macOS ARM64 validation and internal DMG
+    runs-on: macos-15
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Identify runner and checkout
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(uname -m)" = arm64
+          revision="$(git rev-parse HEAD)"
+          test "$revision" = "$GITHUB_SHA"
+          echo "BUILD_ID=${revision:0:12}" >> "$GITHUB_ENV"
+          printf 'PR head: %s\n\nBuilt merge: %s\n' "$PR_HEAD" "$revision" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+          architecture: arm64
+
+      - name: Resolve locked dependencies
+        run: |
+          flutter --version
+          flutter config --enable-macos-arm64-only
+          flutter pub get --enforce-lockfile
+
+      - name: Generate Riverpod and Freezed code
+        run: dart run build_runner build
+
+      - name: Check generated files and lockfile
+        run: |
+          paths=(pubspec.lock '*.g.dart' '*.freezed.dart')
+          git diff --exit-code HEAD -- "${paths[@]}"
+          untracked="$(git ls-files --others --exclude-standard -- "${paths[@]}")"
+          if [[ -n "$untracked" ]]; then
+            echo "$untracked"
+            exit 1
+          fi
+
+      - name: Analyze
+        run: flutter analyze --no-pub --no-fatal-warnings --no-fatal-infos
+
+      - name: Run all tests
+        run: flutter test --no-pub
+
+      - name: Compile macOS release
+        run: |
+          flutter build macos --release --no-pub
+          git diff --exit-code HEAD -- pubspec.lock
+
+      - name: Verify architecture, version, signature and sandbox
+        run: |
+          app="build/macos/Build/Products/Release/Projector Grid.app"
+          info="$app/Contents/Info.plist"
+          plist=/usr/libexec/PlistBuddy
+          executable="$("$plist" -c 'Print :CFBundleExecutable' "$info")"
+          test "$(lipo -archs "$app/Contents/MacOS/$executable")" = arm64
+          test "$(lipo -archs "$app/Contents/Frameworks/App.framework/App")" = arm64
+          version="$("$plist" -c 'Print :CFBundleShortVersionString' "$info")"
+          build="$("$plist" -c 'Print :CFBundleVersion' "$info")"
+          grep -Fx "version: $version+$build" pubspec.yaml
+          description="$("$plist" -c 'Print :NSLocalNetworkUsageDescription' "$info")"
+          test -n "$description"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -d --entitlements - "$app" > "$RUNNER_TEMP/signed.plist"
+          for key in app-sandbox network.client network.server files.user-selected.read-write files.bookmarks.app-scope; do
+            test "$("$plist" -c "Print :com.apple.security.$key" "$RUNNER_TEMP/signed.plist")" = true
+          done
+          echo "APP=$app" >> "$GITHUB_ENV"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Create and verify internal disk image
+        run: |
+          mkdir staging dist
+          ditto "$APP" "staging/Projector Grid.app"
+          ln -s /Applications staging/Applications
+          dmg="ProjectorGrid-test-macOS-arm64-$VERSION-$BUILD_ID.dmg"
+          hdiutil create -volname "Projector Grid Test" -srcfolder staging -fs HFS+ -format UDZO "dist/$dmg"
+          cd dist
+          hdiutil verify "$dmg"
+          shasum -a 256 "$dmg" > SHA256SUMS.txt
+          shasum -a 256 -c SHA256SUMS.txt
+          stat -f '%N (%z bytes)' "$dmg" | tee -a "$GITHUB_STEP_SUMMARY"
+          cat SHA256SUMS.txt | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload internal disk image and checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ProjectorGrid-test-macOS-arm64-${{ env.BUILD_ID }}
+          path: |
+            dist/*.dmg
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

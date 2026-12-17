@@ -86,7 +86,8 @@ jobs:
           description="$("$plist" -c 'Print :NSLocalNetworkUsageDescription' "$info")"
           test -n "$description"
           codesign --verify --deep --strict --verbose=2 "$app"
-          codesign -d --entitlements - "$app" > "$RUNNER_TEMP/signed.plist"
+          codesign --display --entitlements - --xml "$app" > "$RUNNER_TEMP/signed.plist"
+          plutil -lint "$RUNNER_TEMP/signed.plist"
           for key in app-sandbox network.client network.server files.user-selected.read-write files.bookmarks.app-scope; do
             test "$("$plist" -c "Print :com.apple.security.$key" "$RUNNER_TEMP/signed.plist")" = true
           done

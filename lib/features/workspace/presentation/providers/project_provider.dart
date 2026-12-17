@@ -364,19 +364,19 @@ $owner = New-Object System.Windows.Forms.Form
 $owner.TopMost = $true
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $dialog = New-Object System.Windows.Forms.OpenFileDialog
-$dialog.Filter = 'Projector Grid Project (*.pgrid)|*.pgrid'
+$dialog.Filter = 'Projector Control Project (*.pgrid)|*.pgrid'
 $dialog.Title = 'Open Project'
 $r = $dialog.ShowDialog($owner)
 $owner.Dispose()
 if ($r -eq 'OK') { Write-Output $dialog.FileName }
 '''
             .replaceAll(
-              'Projector Grid Project (*.pgrid)|*.pgrid',
+              'Projector Control Project (*.pgrid)|*.pgrid',
               warpMap
                   ? 'Christie Warp Map (*.c4tw)|*.c4tw'
                   : twist
                   ? 'Christie Twist (*.twistx)|*.twistx'
-                  : 'Projector Grid Project (*.pgrid)|*.pgrid',
+                  : 'Projector Control Project (*.pgrid)|*.pgrid',
             ),
       ], stdoutEncoding: utf8);
       final path = result.stdout.toString().trim();
@@ -413,7 +413,7 @@ Add-Type -AssemblyName System.Windows.Forms
 \$owner = New-Object System.Windows.Forms.Form
 \$owner.TopMost = \$true
 \$dialog = New-Object System.Windows.Forms.SaveFileDialog
-\$dialog.Filter = '${twist ? 'Christie Twist' : 'Projector Grid Project'} (*.$extension)|*.$extension'
+\$dialog.Filter = '${twist ? 'Christie Twist' : 'Projector Control Project'} (*.$extension)|*.$extension'
 \$dialog.DefaultExt = '$extension'
 \$dialog.FileName = '$escaped'
 \$dialog.Title = 'Save Project'

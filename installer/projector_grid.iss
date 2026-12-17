@@ -1,26 +1,30 @@
 #ifdef Beta
-#define AppName "Projector Grid Beta"
+#define AppName "Projector Control Beta"
+#define OtherName "Projector Control"
+#define AppGuid "38D306AB-FCD6-4548-8B4B-85FCF1F2CF78"
 #else
-#define AppName "Projector Grid"
+#define AppName "Projector Control"
+#define OtherName "Projector Control Beta"
+#define AppGuid "83AB4A62-E126-49B8-818A-C9F5FFD4B7E5"
 #endif
-#define AppExeName "projector_grid.exe"
-#define AppPublisher "Aleksei Vlasov"
+#define AppExeName "projector_control.exe"
+#define AppPublisher "Projector Control Team"
 #ifndef BundleDir
 #define BundleDir "build\windows\x64\runner\Release"
 #endif
 
 [Setup]
-#ifdef Beta
-AppId={{AB759A10-02DD-4BB9-A407-ABF590727990}
-#endif
+AppId={{{#AppGuid}}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher={#AppPublisher}
+AppSupportURL=https://github.com/staspopov/projector-grid/issues
+DisableDirPage=yes
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 OutputDir=installer\output\
-OutputBaseFilename=ProjectorGrid_Setup_{#AppVersion}
+OutputBaseFilename=ProjectorControl_Setup_{#AppVersion}
 Compression=lzma
 SolidCompression=yes
 ArchitecturesAllowed=x64compatible
@@ -53,3 +57,26 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: deskto
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+const
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{{#AppGuid}}_is1';
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Target, Installed: String;
+begin
+  Result := '';
+  Target := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
+  if FileExists(AddBackslash(Target) + 'projector_grid.exe') then
+    Result := 'Choose a separate folder. This folder contains a legacy installation.'
+  else if PathSame(Target, ExpandConstant('{autopf}\{#OtherName}')) then
+    Result := 'This folder is reserved for {#OtherName}.'
+  else if FileExists(AddBackslash(Target) + '{#AppExeName}') then
+  begin
+    // Both channels use the same EXE name. Only update our own installation.
+    if not RegQueryStringValue(HKLM, UninstallKey, 'InstallLocation', Installed) or
+       not PathSame(Target, RemoveBackslashUnlessRoot(Installed)) then
+      Result := 'This folder contains another or unrecognized installation.';
+  end;
+end;

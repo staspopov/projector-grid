@@ -114,9 +114,9 @@ jobs:
           Expand-Archive $zip (Join-Path $env:RUNNER_TEMP 'inno')
           $compiler = Join-Path $env:RUNNER_TEMP 'inno/tools/ISCC.exe'
           ./tool/package_windows.ps1 -Version $env:VERSION -BetaNumber $env:NUMBER -Compiler $compiler
-          $file = "installer/output/ProjectorGrid_Setup_$env:VERSION-beta.$env:NUMBER.exe"
+          $file = "installer/output/ProjectorControl_Setup_$env:VERSION-beta.$env:NUMBER.exe"
           $info = (Get-Item -LiteralPath $file).VersionInfo
-          if ($info.ProductName.Trim() -ne 'Projector Grid Beta' -or
+          if ($info.ProductName.Trim() -ne 'Projector Control Beta' -or
               $info.ProductVersion.Trim() -ne "$env:VERSION-beta.$env:NUMBER") {
             throw 'Unexpected installer identity'
           }
@@ -138,7 +138,7 @@ jobs:
         if: inputs.dry_run
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ProjectorGrid-${{ inputs.version }}-beta.${{ steps.preview.outputs.number }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ProjectorControl-${{ inputs.version }}-beta.${{ steps.preview.outputs.number }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/beta-artifact/
           retention-days: 7
           if-no-files-found: error

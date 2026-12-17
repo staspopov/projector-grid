@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/services/datagram_socket.dart';
 import '../../../../core/services/release_channel.dart';
 import '../providers/project_provider.dart';
+import '../widgets/about_dialog.dart';
 import '../widgets/beta_badge.dart';
 import '../widgets/shared_monitoring.dart';
 import '../widgets/top_menu_bar.dart';
@@ -147,6 +148,14 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
                   ),
                 ),
                 if (isBeta) const BetaBadge(),
+                IconButton(
+                  tooltip: 'About $appName',
+                  icon: const Icon(Icons.info_outline),
+                  onPressed: () => showDialog<void>(
+                    context: context,
+                    builder: (_) => const AppAboutDialog(),
+                  ),
+                ),
                 if (widget.canResume)
                   TextButton.icon(
                     onPressed: _opening ? null : widget.onOpen,

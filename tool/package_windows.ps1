@@ -18,8 +18,15 @@ if (-not $BundleDir) {
   $BundleDir = Join-Path $root 'build/windows/x64/runner/Release'
 }
 $BundleDir = (Resolve-Path -LiteralPath $BundleDir).Path
-$runner = Join-Path $BundleDir 'projector_grid.exe'
+if (Test-Path -LiteralPath (Join-Path $BundleDir 'projector_grid.exe')) {
+  throw 'Legacy executable in bundle. Use a separate build directory.'
+}
+$runner = Join-Path $BundleDir 'projector_control.exe'
 $info = (Get-Item -LiteralPath $runner).VersionInfo
+$expectedName = if ($BetaNumber) { 'Projector Control Beta' } else { 'Projector Control' }
+if ($info.ProductName -cne $expectedName -or $info.CompanyName -cne 'Projector Control Team') {
+  throw 'Unexpected executable identity'
+}
 $builtVersion = $info.ProductVersion
 $label = $Version
 $numeric = $info.FileVersionRaw.ToString()
@@ -75,6 +82,6 @@ $script = Join-Path $root 'installer/projector_grid.iss'
 & $Compiler @defines "/DAppVersion=$label" "/DBundleDir=$BundleDir" "/DVcRuntime=$($runtime.FullName)" $script
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-$installer = Join-Path $root "installer/output/ProjectorGrid_Setup_$label.exe"
+$installer = Join-Path $root "installer/output/ProjectorControl_Setup_$label.exe"
 if ((Get-Item -LiteralPath $installer).Length -eq 0) { throw 'Empty installer' }
 Get-FileHash -LiteralPath $installer

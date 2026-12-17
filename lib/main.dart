@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show LicenseRegistry;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:screen_retriever/screen_retriever.dart';
@@ -7,6 +8,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'app/app.dart';
 import 'core/services/app_config_dir.dart';
+import 'core/services/product_licenses.dart';
 import 'core/services/release_channel.dart';
 import 'core/services/window_prefs_service.dart';
 
@@ -62,6 +64,7 @@ void main(List<String> args) async {
   }
 
   WidgetsFlutterBinding.ensureInitialized();
+  LicenseRegistry.addLicense(productLicenses);
   if (Platform.isWindows && isBeta) {
     ensureBetaConfigDirectory(Platform.environment['APPDATA'] ?? '');
   }

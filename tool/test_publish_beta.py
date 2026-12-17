@@ -161,7 +161,7 @@ class BetaTests(unittest.TestCase):
     def test_upload_transaction(self, api):
         digest = hashlib.sha256(b"setup").hexdigest()
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"INSTALLER_SHA256": digest}):
-            file = Path(tmp, "ProjectorGrid_Setup_1.4.5-beta.1.exe")
+            file = Path(tmp, "ProjectorControl_Setup_1.4.5-beta.1.exe")
             file.write_bytes(b"setup")
             start = [[], [{"sha": "target"}], {}, {"id": 4}]
             api.side_effect = start + [RuntimeError("upload failed")]

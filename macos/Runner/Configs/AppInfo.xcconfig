@@ -7,10 +7,10 @@
 // The Beta build wrapper selects this target's settings before signing.
 // The embed phase checks the selected identity against Dart's defines.
 PG_CHANNEL = Stable
-PG_NAME_Stable = Projector Grid
-PG_NAME_Beta = Projector Grid Beta
-PG_ID_Stable = com.projectorGrid.projectorGrid
-PG_ID_Beta = com.projectorGrid.projectorGrid.beta
+PG_NAME_Stable = Projector Control
+PG_NAME_Beta = Projector Control Beta
+PG_ID_Stable = io.github.staspopov.projectorcontrol
+PG_ID_Beta = io.github.staspopov.projectorcontrol.beta
 PG_ICON_Stable = AppIcon
 PG_ICON_Beta = AppIconBeta
 
@@ -19,4 +19,4 @@ PRODUCT_BUNDLE_IDENTIFIER = $(PG_ID_$(PG_CHANNEL))
 ASSETCATALOG_COMPILER_APPICON_NAME = $(PG_ICON_$(PG_CHANNEL))
 
 // The copyright displayed in application information
-PRODUCT_COPYRIGHT =
+PRODUCT_COPYRIGHT = Original work © 2025-2026 Aleksei Vlasov. See Licenses.

@@ -3,10 +3,10 @@ import 'dart:io';
 import 'release_channel.dart';
 
 String windowsConfigDirectory(String appData, {required bool beta}) =>
-    '$appData\\${beta ? 'ProjectorGridBeta' : 'ProjectorGrid'}';
+    '$appData\\${beta ? 'ProjectorControlBeta' : 'ProjectorControl'}';
 
 String macConfigDirectory(String home, {required bool beta}) =>
-    '$home/Library/Application Support/${beta ? 'ProjectorGridBeta' : 'ProjectorGrid'}';
+    '$home/Library/Application Support/${beta ? 'ProjectorControlBeta' : 'ProjectorControl'}';
 
 void ensureBetaConfigDirectory(String appData) {
   if (appData.isEmpty) throw StateError('APPDATA is missing');
@@ -15,9 +15,9 @@ void ensureBetaConfigDirectory(String appData) {
 }
 
 /// Returns the full path to [filename] inside the app's per-platform config
-/// directory (Beta uses ProjectorGridBeta on Windows and macOS).
-/// Stable uses `%APPDATA%\ProjectorGrid\` on Windows, `~/Library/Application
-/// Support/ProjectorGrid/` on macOS, `~/.config/ProjectorGrid/` elsewhere.
+/// directory (Beta uses ProjectorControlBeta on Windows and macOS).
+/// Stable uses `%APPDATA%\ProjectorControl\` on Windows, `~/Library/Application
+/// Support/ProjectorControl/` on macOS, `~/.config/ProjectorControl/` elsewhere.
 String appConfigFilePath(String filename) {
   if (Platform.isWindows) {
     final appData = Platform.environment['APPDATA'] ?? '';
@@ -27,6 +27,6 @@ String appConfigFilePath(String filename) {
     return '${macConfigDirectory(home, beta: isBeta)}/$filename';
   } else {
     final home = Platform.environment['HOME'] ?? '';
-    return '$home/.config/ProjectorGrid/$filename';
+    return '$home/.config/${isBeta ? 'ProjectorControlBeta' : 'ProjectorControl'}/$filename';
   }
 }

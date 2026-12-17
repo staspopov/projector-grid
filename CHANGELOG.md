@@ -9,8 +9,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### For Users
 
 #### Added
-- Windows Beta installs alongside Stable, with separate settings, recent
-  projects and window positions. The title shows the Beta version.
+- Projector Control and Projector Control Beta use independent installations,
+  settings, recent projects and window positions. Existing Projector Grid
+  installations, including Beta.1, remain separate. Open old projects explicitly.
 
 #### Fixed
 - Fixed PJLink authentication for password-protected Panasonic projectors.

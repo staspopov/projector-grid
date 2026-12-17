@@ -1,7 +1,7 @@
 const mobileMonitoringPage = r'''
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Projector Grid · Monitoring</title>
+<title>Projector Control · Monitoring</title>
 <style>
 :root{color-scheme:dark;font:16px system-ui;background:#101217;color:#edf0f7}
 body{max-width:680px;margin:auto;padding:20px} h1{font-size:1.55rem;margin:0}

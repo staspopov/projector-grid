@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import '../../../../core/services/release_channel.dart';
+
 class AppAboutDialog extends StatefulWidget {
   const AppAboutDialog({super.key});
 
@@ -13,11 +15,12 @@ class _AppAboutDialogState extends State<AppAboutDialog> {
   static const _description =
       'Desktop application for controlling and monitoring projectors.';
 
-  String _version = '';
+  String _version = appVersion;
 
   @override
   void initState() {
     super.initState();
+    if (_version.isNotEmpty) return;
     PackageInfo.fromPlatform().then((info) {
       if (mounted) setState(() => _version = info.version);
     });
@@ -41,7 +44,12 @@ class _AppAboutDialogState extends State<AppAboutDialog> {
             // Title bar
             Container(
               color: colorScheme.surfaceContainerHigh,
-              padding: const EdgeInsets.only(left: 20, right: 8, top: 4, bottom: 4),
+              padding: const EdgeInsets.only(
+                left: 20,
+                right: 8,
+                top: 4,
+                bottom: 4,
+              ),
               child: Row(
                 children: [
                   Text('About', style: textTheme.titleMedium),
@@ -65,7 +73,7 @@ class _AppAboutDialogState extends State<AppAboutDialog> {
                 children: [
                   // Name + version
                   Text(
-                    'Projector Grid',
+                    appName,
                     style: textTheme.titleLarge?.copyWith(
                       fontWeight: FontWeight.w700,
                     ),
@@ -114,8 +122,9 @@ class _AppAboutDialogState extends State<AppAboutDialog> {
                   const SizedBox(height: 24),
 
                   // Actions
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       // Copyright
                       Text(
@@ -130,8 +139,8 @@ class _AppAboutDialogState extends State<AppAboutDialog> {
                           Navigator.of(context).pop();
                           showLicensePage(
                             context: context,
-                            applicationName: 'Projector Grid',
-                            applicationVersion: _version.isEmpty ? '' : _version,
+                            applicationName: appName,
+                            applicationVersion: _version,
                           );
                         },
                         child: const Text('View Licenses'),

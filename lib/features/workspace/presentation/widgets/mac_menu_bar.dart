@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/services/docs_service.dart';
+import '../../../../core/services/release_channel.dart';
 import '../providers/app_settings_provider.dart';
 import '../providers/project_provider.dart';
 import '../providers/workspace_provider.dart';
@@ -43,12 +44,12 @@ class MacMenuBar extends ConsumerWidget {
       menus: <PlatformMenuItem>[
         // ── App menu (first slot = app-name menu on macOS) ────────────────
         PlatformMenu(
-          label: 'Projector Grid',
+          label: appName,
           menus: <PlatformMenuItem>[
             PlatformMenuItemGroup(
               members: <PlatformMenuItem>[
                 PlatformMenuItem(
-                  label: 'About Projector Grid',
+                  label: 'About $appName',
                   onSelected: () {
                     if (!context.mounted) return;
                     showDialog(

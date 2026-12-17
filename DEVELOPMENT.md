@@ -197,6 +197,47 @@ before binding. Dart IOOverrides cannot intercept direct `RawDatagramSocket.bind
 calls. This protection is local to the test isolate. Review raw sockets, native
 code, other isolates and subprocesses separately.
 
+## Desktop build identity
+
+After dependency resolution and code generation, run these commands from the
+repository root on the respective host. Use the same checkout for both channels.
+The regular build reads its version from pubspec.yaml.
+
+Windows x64 (PowerShell):
+
+~~~powershell
+flutter build windows --release --no-pub
+flutter build windows --release --no-pub --build-name=1.4.5 --build-number=2 --dart-define=PROJECTOR_GRID_BETA=1.4.5-beta.2
+~~~
+
+Each Windows build replaces the previous output. Package or inspect it before
+switching channels. CMake reads Flutter's encoded Dart defines to select the
+EXE resources. Keep the existing Beta installer AppId and use the matching
+Beta number for packaging.
+
+macOS ARM64 (Bash, with ARM64-only builds enabled as above):
+
+~~~bash
+flutter build macos --release --no-pub
+PROJECTOR_GRID_BETA=1.4.5-beta.2 bash tool/build_macos_beta.sh
+~~~
+
+The wrapper derives both version fields and the Dart define from one label.
+It passes the Beta selection only to this Xcode invocation. The embed phase
+rejects mismatched names, identifiers, icon sets or Beta versions before signing.
+PR validation builds both apps and packages only Projector Grid Beta.app for
+internal testing.
+
+| Channel | App | macOS bundle ID | Profile directory |
+|---|---|---|---|
+| Regular | Projector Grid | com.projectorGrid.projectorGrid | ProjectorGrid |
+| Beta | Projector Grid Beta | com.projectorGrid.projectorGrid.beta | ProjectorGridBeta |
+
+Profiles live under APPDATA on Windows and Library/Application Support in the
+sandbox home on macOS. The bundle ID also separates standard UserDefaults and
+security-scoped bookmarks. There is no profile migration. Use separate copies
+of external project files, since opening the same path shares the same file.
+
 ## Windows Beta
 
 1. Set the Actions variable `RELEASE_REPOSITORY` to exactly one destination:

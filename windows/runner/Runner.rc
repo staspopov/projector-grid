@@ -52,7 +52,13 @@ END
 
 // Icon with lowest ID value placed first to ensure application icon
 // remains consistent on all systems.
-IDI_APP_ICON            ICON                    "resources\\app_icon.ico"
+#ifdef PROJECTOR_GRID_BETA
+#define APP_NAME "Projector Grid Beta"
+IDI_APP_ICON ICON "resources\\app_icon_beta.ico"
+#else
+#define APP_NAME "Projector Grid"
+IDI_APP_ICON ICON "resources\\app_icon.ico"
+#endif
 
 
 /////////////////////////////////////////////////////////////////////////////
@@ -90,12 +96,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "" "\0"
-            VALUE "FileDescription", "Projector Grid" "\0"
+            VALUE "FileDescription", APP_NAME "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "projector_grid" "\0"
             VALUE "LegalCopyright", "" "\0"
             VALUE "OriginalFilename", "projector_grid.exe" "\0"
-            VALUE "ProductName", "Projector Grid" "\0"
+            VALUE "ProductName", APP_NAME "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

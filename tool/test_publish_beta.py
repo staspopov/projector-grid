@@ -1,4 +1,3 @@
-import hashlib
 import os
 from pathlib import Path
 import tempfile
@@ -87,10 +86,10 @@ class BetaTests(unittest.TestCase):
             "RELEASE_REPOSITORY": PRIMARY, "GITHUB_REF": "refs/heads/main",
             "VERSION": "1.4.5", "RUNNER_TEMP": tmp, "GITHUB_SHA": "a" * 40,
             "COMMENT": "$(echo sample)", "RELEASE_TOKEN": "fixture",
-            "GITHUB_OUTPUT": str(Path(tmp, "output")), "DRY_RUN": "true",
+            "GITHUB_RUN_ATTEMPT": "1", "GITHUB_OUTPUT": str(Path(tmp, "output")), "DRY_RUN": "true",
         }), patch("sys.argv", ["publish_beta.py", "plan"]):
             beta.main()
-            self.assertEqual(Path(tmp, "output").read_text(), "number=1\n")
+            self.assertIn("number=1", Path(tmp, "output").read_text().splitlines())
             body = Path(tmp, "beta-notes.md").read_text(encoding="utf-8")
             self.assertIn("$(echo sample)", body)
             self.assertIn("a" * 40, body)
@@ -122,55 +121,164 @@ class BetaTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
             "RELEASE_REPOSITORY": PRIMARY, "GITHUB_REF": "refs/heads/main",
             "VERSION": "1.4.5", "RUNNER_TEMP": tmp, "GITHUB_SHA": "a" * 40,
-            "GITHUB_OUTPUT": str(Path(tmp, "output")), "DRY_RUN": "true",
+            "GITHUB_RUN_ATTEMPT": "1", "GITHUB_OUTPUT": str(Path(tmp, "output")), "DRY_RUN": "true",
         }), patch("sys.argv", ["publish_beta.py", "plan"]):
             os.environ.pop("RELEASE_TOKEN", None)
             beta.main()
-            self.assertEqual(Path(tmp, "output").read_text(), "number=1\n")
+            self.assertIn("number=1", Path(tmp, "output").read_text().splitlines())
             os.environ["DRY_RUN"] = "false"
-            with self.assertRaisesRegex(ValueError, "RELEASE_TOKEN"):
-                beta.main()
-            os.environ["RELEASE_TOKEN"] = "fixture"
             with self.assertRaisesRegex(ValueError, "README"):
                 beta.main()
             self.assertTrue(all(len(c.args) == 1 for c in api.call_args_list))
 
-    @patch.dict(os.environ, {"RELEASE_REPOSITORY": SANDBOX})
-    def test_artifact(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            installer = root / "test.exe"
-            installer.write_bytes(b"setup")
-            (root / "beta-notes.md").write_text("notes")
-            digest = hashlib.sha256(b"setup").hexdigest()
-            beta.stage_artifact(installer, root, digest, "abc", root / "summary")
-            self.assertIn(SANDBOX, (root / "summary").read_text())
-            files = root / "beta-artifact"
-            self.assertEqual(sorted(p.name for p in files.iterdir()),
-                             ["SHA256SUMS.txt", "beta-notes.md", "test.exe"])
-            self.assertEqual((files / "SHA256SUMS.txt").read_text(), digest + "  test.exe\n")
 
-    @patch.object(beta, "api")
-    def test_collision_stops_before_writing(self, api):
-        api.return_value = [{"name": "v1.4.5-beta.1"}]
+class BundleTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.inputs = self.root / "inputs"
+        self.sha = "a" * 40
+        self.label = "1.4.5-beta.2"
+        self.tag = "v" + self.label
+        self.body = "Notes " + self.sha
+        self.plan = dict(target=PRIMARY, version="1.4.5", number=2, sha=self.sha,
+                         attempt="1", notes=beta.digest(self.body.encode()))
+        env = patch.dict(os.environ, dict(
+            RELEASE_REPOSITORY=PRIMARY, GITHUB_REF="refs/heads/main", GITHUB_SHA=self.sha,
+            GITHUB_RUN_ATTEMPT="1", VERSION="1.4.5", EXPECTED_SOURCE_SHA=self.sha,
+            EXPECTED_TAG=self.tag, RELEASE_TOKEN="fixture", DRY_RUN="false"))
+        env.start()
+        self.addCleanup(env.stop)
+        self.reports = {}
+        for key, name in {"notes": beta.NOTES, **beta.names(self.label)}.items():
+            folder = self.inputs / key
+            folder.mkdir(parents=True)
+            data = (self.body if key == "notes" else key).encode()
+            (folder / name).write_bytes(data)
+            if key != "notes":
+                self.reports[key] = beta.metadata(self.plan, key, name, data)
+        self.assets, _ = beta.assemble(self.plan, self.inputs, self.reports)
+        self.uploaded = []
+        self.failure = ""
+        self.existing = ["v1.4.5-beta.1"]
+        self.draft = dict(body=self.body, id=5, draft=True, prerelease=True, tag_name=self.tag, html_url="fixture")
+        mock_api = patch.object(beta, "api", side_effect=self.request)
+        self.api = mock_api.start()
+        self.addCleanup(mock_api.stop)
+
+    def request(self, path, method="GET", data=None):
+        if path.startswith("/tags?"):
+            return [{"name": t} for t in self.existing]
+        if path.startswith("/commits?"):
+            return [{"sha": "destination"}]
+        if path == "/git/refs":
+            self.assertEqual(data, {"ref": "refs/tags/" + self.tag, "sha": "destination"})
+            self.existing.append(self.tag)
+            return {}
+        if path == "/releases":
+            self.assertTrue(data["draft"] and data["prerelease"])
+            self.assertEqual(data["body"], self.body)
+            return self.draft
+        if path.startswith("/releases/5/assets?name="):
+            name = path.split("=")[1]
+            self.assertEqual(data, self.assets[name])
+            index = len(self.uploaded) + 1
+            if self.failure == str(index):
+                raise RuntimeError("Upload failed")
+            asset = dict(id=index, name=name, size=len(data), state="uploaded",
+                         digest="sha256:" + beta.digest(data))
+            self.uploaded.append(asset)
+            return dict(asset, digest="bad") if self.failure == "digest" else asset
+        if path == "/releases/5/assets?per_page=100":
+            if self.failure == "extra":
+                return self.uploaded + [{}]
+            if self.failure == "replaced":
+                self.uploaded[0]["id"] = 99
+            return self.uploaded
+        if path == "/git/ref/tags/" + self.tag:
+            return {"object": {"sha": "destination"}}
+        if path == "/releases/5":
+            if method == "PATCH":
+                self.assertEqual(data, dict(draft=False, prerelease=True, make_latest="false"))
+                self.draft.update(data)
+                if self.failure == "timeout":
+                    raise RuntimeError("Unknown response")
+            return self.draft
+        self.fail(path)
+
+    def writes(self):
+        return [c.args[1] for c in self.api.call_args_list if len(c.args) > 1]
+
+    def test_dry_run(self):
+        os.environ.pop("RELEASE_TOKEN")
+        os.environ["DRY_RUN"] = "true"
+        for n in (2, 3):
+            self.assertEqual(beta.next_beta("1.4.5", beta.tags()), n)
+            self.existing.append(f"v1.4.5-beta.{n}")
+            self.assertEqual(beta.validate(dict(self.plan, number=n)), f"1.4.5-beta.{n}")
+        assets, body = beta.assemble(self.plan, self.inputs, self.reports)
+        folder = self.root / "bundle"
+        beta.stage(self.plan, assets, body, folder)
+        self.assertEqual(len(list(folder.iterdir())), 4)
+        self.assertEqual(assets[beta.SUMS], (
+            f"{beta.digest(b'windows')}  ProjectorControl_Setup_1.4.5-beta.2.exe\n"
+            f"{beta.digest(b'macos')}  ProjectorControl_1.4.5-beta.2_macos-arm64.dmg\n").encode())
+        (folder / beta.SUMS).write_bytes(b"bad")
         with self.assertRaises(ValueError):
-            beta.publish("1.4.5", 1, "", None)
-        api.assert_called_once_with("/tags?per_page=100&page=1")
+            beta.verify_bundle(self.plan, folder, assets, body)
+        self.assertEqual(self.writes(), [])
 
-    @patch.object(beta, "api")
-    def test_upload_transaction(self, api):
-        digest = hashlib.sha256(b"setup").hexdigest()
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"INSTALLER_SHA256": digest}):
-            file = Path(tmp, "ProjectorControl_Setup_1.4.5-beta.1.exe")
-            file.write_bytes(b"setup")
-            start = [[], [{"sha": "target"}], {}, {"id": 4}]
-            api.side_effect = start + [RuntimeError("upload failed")]
-            with self.assertRaises(RuntimeError):
-                beta.publish("1.4.5", 1, "notes", file)
-            self.assertTrue(api.call_args_list[3].args[2]["draft"])
-            self.assertEqual(api.call_count, 5)
-            asset = {"id": 11, "state": "uploaded", "name": file.name, "size": 5, "digest": "sha256:" + digest}
-            api.side_effect = start + [asset, [asset], [{"name": "v1.4.5-beta.1"}], {"html_url": "fixture"}]
-            beta.publish("1.4.5", 1, "notes", file)
-            api.assert_called_with("/releases/4", "PATCH", {
-                "draft": False, "prerelease": True, "make_latest": "false"})
+    def test_bad_inputs(self):
+        for field in ("sha", "label", "platform", "size", "attempt", "sha256"):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                beta.assemble(self.plan, self.inputs, dict(
+                    self.reports, windows=dict(self.reports["windows"], **{field: "wrong"})))
+        folder = self.inputs / "macos"
+        dmg = next(folder.iterdir())
+        for data in (b"", b"other"):
+            dmg.write_bytes(data)
+            with self.assertRaises(ValueError):
+                beta.assemble(self.plan, self.inputs, self.reports)
+        dmg.write_bytes(b"macos")
+        (folder / "extra").write_bytes(b"macos")
+        with self.assertRaises(ValueError):
+            beta.assemble(self.plan, self.inputs, self.reports)
+        (folder / "extra").unlink()
+        dmg.unlink()
+        with self.assertRaises(ValueError):
+            beta.assemble(self.plan, self.inputs, self.reports)
+        self.api.assert_not_called()
+
+    def test_block_before_tag(self):
+        for key in ("EXPECTED_TAG", "EXPECTED_SOURCE_SHA", "RELEASE_TOKEN", "GITHUB_REF",
+                    "RELEASE_REPOSITORY", "GITHUB_RUN_ATTEMPT"):
+            with patch.dict(os.environ, {key: ""}), self.assertRaises(ValueError):
+                beta.publish(self.plan, self.assets, self.body)
+        self.api.assert_not_called()
+        for tag in ("v1.4.5", self.tag):
+            self.existing = [tag]
+            with self.assertRaises(ValueError):
+                beta.publish(self.plan, self.assets, self.body)
+        self.assertEqual(self.writes(), [])
+
+    def test_publish(self):
+        self.assertEqual(beta.publish(self.plan, self.assets, self.body), "fixture")
+        self.assertEqual(self.writes(), ["POST"] * 5 + ["PATCH"])
+        self.assertEqual([a["name"] for a in self.uploaded], list(self.assets))
+
+    def test_uncertain_patch(self):
+        self.failure = "timeout"
+        self.test_publish()
+        self.api.assert_called_with("/releases/5")
+
+    def test_leave_draft(self):
+        for failure in ("2", "3", "digest", "extra", "replaced"):
+            self.api.reset_mock()
+            self.failure = failure
+            self.existing = ["v1.4.5-beta.1"]
+            self.uploaded.clear()
+            with self.subTest(failure=failure), self.assertRaises(RuntimeError):
+                beta.publish(self.plan, self.assets, self.body)
+            self.assertTrue(self.draft["draft"])
+            self.assertEqual(set(self.writes()), {"POST"})

@@ -246,29 +246,35 @@ sandbox home on macOS. The bundle ID also separates standard UserDefaults and
 security-scoped bookmarks. There is no profile migration. Use separate copies
 of external project files, since opening the same path shares the same file.
 
-## Windows Beta
+## Publish Beta for Windows x64 and macOS arm64
 
-1. Set the Actions variable `RELEASE_REPOSITORY` to exactly one destination:
-   `staspopov/projector-grid-releases` (primary) or `bvs0tkin/dl-grid-releases`
-   (testing). There is no default. Check the destination in the dry run summary.
-   Review Unreleased and run **Publish Beta** on **main** with a base version
-   such as `1.4.5` and an optional public comment.
-2. Keep dry run enabled first. Anonymous reads require a public destination
-   but no token or initial commit. Download the seven-day Actions artifact
-   with the installer, beta-notes.md and SHA256SUMS.txt. Check the digest
-   against the job summary. Dry runs reserve no tag and can repeat a number.
-3. Before publishing, initialize the destination with a README and configure
-   `RELEASE_TOKEN` with Contents read/write on the selected repository. Changing
-   the variable does not change the token’s permissions. Restrict
-   access to trusted maintainers. Run again with dry run off. The highest
-   matching tag plus one gives N (1–65535), also the Windows build number.
-   A matching Stable tag blocks publication.
-   The source SHA identifies the checkout. The tag points to the destination
-   default branch commit. Only the installer is uploaded.
-4. Verify the prerelease flag, unchanged Latest, release notes, SHA and single
-   `ProjectorControl_Setup_1.4.5-beta.N.exe` asset. Compare its SHA-256 with the
-   packaging log. A failed upload may leave a reserved tag and private draft.
-   Inspect these manually. A retry uses a new number without replacing assets.
+1. Set `RELEASE_REPOSITORY` to `staspopov/projector-grid-releases` (primary)
+   or `bvs0tkin/dl-grid-releases` (testing). Review Unreleased. Dispatch
+   **Publish Beta** on **main** with version `1.4.5`, an optional public
+   comment and dry run enabled. Leave both confirmation fields blank.
+2. Anonymous planning reads the public destination. The highest matching
+   tag plus one gives N (1–65535) for both builds. A Stable tag for the
+   base version blocks the run. Dry runs reserve nothing.
+3. Download the seven-day ProjectorControl bundle linked in the summary.
+   Ignore the one-day intermediate artifacts. Verify the EXE and DMG with
+   `shasum -a 256 -c SHA256SUMS.txt`, compare both hashes with the summary
+   and check beta-notes.md against the source SHA. Re-run all jobs together
+   if an attempt is incomplete.
+4. Before distribution verify recipient access to the exact source, build
+   instructions and license notices. Review Mac signing and Gatekeeper
+   restrictions. Obtain explicit owner approval for the SHA and tag.
+   Use an initialized destination and a scoped `RELEASE_TOKEN` with Contents
+   read/write on that repository only. Switching targets does not grant access.
+5. For a separately authorized release set dry run to false and enter
+   `expected_source_sha` (full main SHA) and `expected_tag` (including v).
+   This builds both packages again. Hashes may differ from the dry run.
+   Only the final publish step receives the token. The tag points to the
+   destination default branch commit. The notes identify the source commit.
+6. Verify one prerelease with the EXE, DMG and SHA256SUMS.txt, correct notes
+   and unchanged Latest. On failure check the tag, draft, asset IDs, sizes
+   and digests before taking action. If publication status is uncertain,
+   inspect the release by ID before retrying. Never overwrite or remove a
+   reservation automatically. A reserved tag advances the next plan.
 
 For local checks run `python -B -m unittest discover -s tool -p test_publish_beta.py`
 and the Windows validation steps above. For example, after resolving dependencies:

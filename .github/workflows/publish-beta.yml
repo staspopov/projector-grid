@@ -15,6 +15,13 @@ on:
         default: true
         type: boolean
 
+      expected_source_sha:
+        description: Exact source SHA required for publication
+        type: string
+      expected_tag:
+        description: Exact vX.Y.Z-beta.N tag required for publication
+        type: string
+
 permissions:
   contents: read
 
@@ -22,15 +29,22 @@ concurrency:
   group: publish-windows-beta
   cancel-in-progress: false
 
+env:
+  VERSION: ${{ inputs.version }}
+  RELEASE_REPOSITORY: ${{ vars.RELEASE_REPOSITORY }}
+  DRY_RUN: ${{ inputs.dry_run }}
+  EXPECTED_SOURCE_SHA: ${{ inputs.expected_source_sha }}
+  EXPECTED_TAG: ${{ inputs.expected_tag }}
+
 jobs:
-  beta:
+  plan:
     if: github.ref == 'refs/heads/main'
-    runs-on: windows-2022
-    timeout-minutes: 45
-    env:
-      DRY_RUN: ${{ inputs.dry_run }}
-      VERSION: ${{ inputs.version }}
-      RELEASE_REPOSITORY: ${{ vars.RELEASE_REPOSITORY }}
+    runs-on: ubuntu-latest
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+      sha: ${{ steps.plan.outputs.sha }}
+      label: ${{ steps.plan.outputs.label }}
+      number: ${{ steps.plan.outputs.number }}
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -39,22 +53,40 @@ jobs:
           persist-credentials: false
 
       - name: Test release planning
-        run: python -B -m unittest discover -s tool -p test_publish_beta.py
+        run: python3 -B -m unittest discover -s tool -p test_publish_beta.py
 
-      - name: Plan dry run anonymously
-        if: inputs.dry_run
-        id: preview
-        env:
-          COMMENT: ${{ inputs.comment }}
-        run: python tool/publish_beta.py plan
-
-      - name: Plan Beta
-        if: ${{ !inputs.dry_run }}
+      - name: Plan anonymously
         id: plan
         env:
           COMMENT: ${{ inputs.comment }}
-          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-        run: python tool/publish_beta.py plan
+        run: python3 tool/publish_beta.py plan
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: notes-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/beta-notes.md
+          retention-days: 1
+          if-no-files-found: error
+
+  windows:
+    needs: plan
+    runs-on: windows-2022
+    timeout-minutes: 45
+    outputs:
+      report: ${{ steps.record.outputs.report }}
+    env:
+      PLAN: ${{ needs.plan.outputs.plan }}
+      PROJECTOR_GRID_BETA: ${{ needs.plan.outputs.label }}
+      NUMBER: ${{ needs.plan.outputs.number }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+
+      - name: Verify planned revision and attempt
+        run: python tool/publish_beta.py checkout
 
       - name: Set up Flutter
         uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
@@ -91,20 +123,14 @@ jobs:
         run: flutter test --no-pub
 
       - name: Test Beta settings and updates
-        env:
-          NUMBER: ${{ steps.preview.outputs.number || steps.plan.outputs.number }}
         run: flutter test --no-pub "--dart-define=PROJECTOR_GRID_BETA=$env:VERSION-beta.$env:NUMBER" test/release_channel_test.dart
 
       - name: Compile Windows Beta
-        env:
-          NUMBER: ${{ steps.preview.outputs.number || steps.plan.outputs.number }}
         run: |
           flutter build windows --release --no-pub "--build-name=$env:VERSION" "--build-number=$env:NUMBER" "--dart-define=PROJECTOR_GRID_BETA=$env:VERSION-beta.$env:NUMBER"
 
       - name: Verify executable and package installer
         id: package
-        env:
-          NUMBER: ${{ steps.preview.outputs.number || steps.plan.outputs.number }}
         run: |
           $zip = Join-Path $env:RUNNER_TEMP 'inno.zip'
           Invoke-WebRequest https://api.nuget.org/v3-flatcontainer/tools.innosetup/6.7.3/tools.innosetup.6.7.3.nupkg -OutFile $zip
@@ -120,33 +146,161 @@ jobs:
               $info.ProductVersion.Trim() -ne "$env:VERSION-beta.$env:NUMBER") {
             throw 'Unexpected installer identity'
           }
-          $digest = (Get-FileHash $file).Hash.ToLowerInvariant()
-          Write-Host "$file SHA256 $digest"
-          "sha256=$digest" >> $env:GITHUB_OUTPUT
+          if ($info.FileVersionRaw.ToString() -ne "$env:VERSION.$env:NUMBER" -or
+              $info.CompanyName.Trim() -cne 'Projector Control Team') {
+            throw 'Unexpected installer version or publisher'
+          }
 
       - name: Verify lockfile
         run: git diff --exit-code HEAD -- pubspec.lock
 
-      - name: Prepare dry run files
-        if: inputs.dry_run
-        env:
-          BETA_NUMBER: ${{ steps.preview.outputs.number }}
-          INSTALLER_SHA256: ${{ steps.package.outputs.sha256 }}
-        run: python tool/publish_beta.py artifact
+      - name: Record package identity
+        id: record
+        run: python tool/publish_beta.py windows
 
-      - name: Upload dry run artifact
-        if: inputs.dry_run
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ProjectorControl-${{ inputs.version }}-beta.${{ steps.preview.outputs.number }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/beta-artifact/
+          name: windows-${{ github.run_attempt }}
+          path: ${{ steps.record.outputs.path }}
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+
+  macos:
+    needs: plan
+    runs-on: macos-15
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 45
+    outputs:
+      report: ${{ steps.record.outputs.report }}
+    env:
+      PLAN: ${{ needs.plan.outputs.plan }}
+      PROJECTOR_GRID_BETA: ${{ needs.plan.outputs.label }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+
+      - name: Verify planned revision and attempt
+        run: python3 tool/publish_beta.py checkout
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+          architecture: arm64
+
+      - name: Resolve locked dependencies
+        run: |
+          flutter --version
+          test "$(uname -m)" = arm64
+          flutter config --enable-macos-arm64-only
+          flutter pub get --enforce-lockfile
+
+      - name: Generate Riverpod and Freezed code
+        run: dart run build_runner build
+
+      - name: Check generated files and lockfile
+        run: |
+          paths=(pubspec.lock '*.g.dart' '*.freezed.dart')
+          git diff --exit-code HEAD -- "${paths[@]}"
+          untracked="$(git ls-files --others --exclude-standard -- "${paths[@]}")"
+          if [[ -n "$untracked" ]]; then
+            echo "$untracked"
+            exit 1
+          fi
+
+      - name: Analyze
+        run: flutter analyze --no-pub --no-fatal-warnings --no-fatal-infos
+
+      - name: Run all tests
+        run: flutter test --no-pub
+
+      - name: Test Beta profile and startup
+        run: flutter test --no-pub --dart-define="PROJECTOR_GRID_BETA=$PROJECTOR_GRID_BETA" test/release_channel_test.dart test/widget_test.dart test/project_lifecycle_test.dart
+
+      - name: Compile macOS Beta release
+        run: |
+          bash tool/build_macos_beta.sh
+          git diff --exit-code HEAD -- macos/Runner/Assets.xcassets
+          git diff --exit-code HEAD -- pubspec.lock
+
+      - name: Verify Beta and mounted release disk image
+        run: bash tool/package_macos_beta.sh release
+
+      - name: Record package identity
+        id: record
+        run: python3 tool/publish_beta.py macos
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: macos-${{ github.run_attempt }}
+          path: ${{ steps.record.outputs.path }}
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+
+  finish:
+    needs: [plan, windows, macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PLAN: ${{ needs.plan.outputs.plan }}
+      PROJECTOR_GRID_BETA: ${{ needs.plan.outputs.label }}
+      WINDOWS: ${{ needs.windows.outputs.report }}
+      MACOS: ${{ needs.macos.outputs.report }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+
+      - name: Verify planned revision and attempt
+        run: python3 tool/publish_beta.py checkout
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: notes-${{ github.run_attempt }}
+          path: inputs/notes
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: windows-${{ github.run_attempt }}
+          path: inputs/windows
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: macos-${{ github.run_attempt }}
+          path: inputs/macos
+
+      - name: Validate both packages and create checksums
+        run: python3 tool/publish_beta.py assemble
+
+      - name: Upload verified dry run
+        if: inputs.dry_run
+        id: bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ProjectorControl-${{ needs.plan.outputs.label }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: bundle/
           retention-days: 7
           if-no-files-found: error
+          compression-level: 0
+
+      - name: Summarize dry run
+        if: inputs.dry_run
+        env:
+          ARTIFACT_URL: ${{ steps.bundle.outputs.artifact-url }}
+        run: python3 tool/publish_beta.py summary
 
       - name: Publish verified prerelease
         if: ${{ !inputs.dry_run }}
         env:
           RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-          BETA_NUMBER: ${{ steps.plan.outputs.number }}
-          INSTALLER_SHA256: ${{ steps.package.outputs.sha256 }}
-        run: python tool/publish_beta.py publish
+        run: python3 tool/publish_beta.py publish
